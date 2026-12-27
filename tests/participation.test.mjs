@@ -123,6 +123,15 @@ test("teardown-only clear releases ownership without reentering subscribers", ()
     expect(game._clearForDispose()).toEqual(["alice", "bob"]);
     expect(game.size).toBe(0);
     expect(events).toHaveLength(countBeforeDispose);
+    const replacement = new GameParticipation(manager, "teardown-game");
+    replacement.join("alice");
+    expect(game.join("bob").allowed).toBe(false);
+    expect(game.joinAll(["bob"]).allowed).toBe(false);
+    expect(game.has("alice")).toBe(false);
+    expect(game.leave("alice")).toBe(false);
+    expect(game.clear()).toEqual([]);
+    expect(replacement.getAll()).toEqual(["alice"]);
+    expect(events).toHaveLength(countBeforeDispose);
     sub.unsubscribe();
 });
 

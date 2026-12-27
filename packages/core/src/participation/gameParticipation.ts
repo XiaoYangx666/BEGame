@@ -1,6 +1,7 @@
 import type { ParticipationDecision } from "./policy";
 import { ParticipationManager, type ParticipationChange } from "./participationManager";
 import type { CustomEventSignal } from "../gameEvent/eventSignal";
+import type { Subscription } from "../gameEvent/subscription";
 
 export type ParticipationBatchDecision =
     | { allowed: true }
@@ -17,24 +18,45 @@ export type ParticipationBatchDecision =
  * 应使用 GamePlayerManager.view()，而不是依赖 join() 的无 ownership 语义。
  */
 export class GameParticipation {
+    private disposed = false;
+    private readonly subscriptions = new Set<Subscription>();
     /** Game-local change signal. Subscriptions are detached by State/EventManager cleanup. */
     readonly changed: CustomEventSignal<ParticipationChange>;
 
     constructor(
         private readonly manager: ParticipationManager,
         public readonly gameKey: string,
-        private readonly tracked: boolean = true
+        private readonly ownsMemberships: boolean = true
     ) {
-        this.changed = manager.changesFor(gameKey);
+        const signal = manager.changesFor(gameKey);
+        this.changed = {
+            subscribe: (callback) => {
+                if (this.disposed) return { unsubscribe() {} };
+                const sub = signal.subscribe((event) => {
+                    if (!this.disposed) callback(event);
+                });
+                this.subscriptions.add(sub);
+                return { unsubscribe: () => {
+                    this.subscriptions.delete(sub);
+                    sub.unsubscribe();
+                } };
+            },
+        };
+    }
+
+    private get tracked(): boolean {
+        return this.ownsMemberships && !this.disposed;
     }
 
     join(playerId: string): ParticipationDecision {
+        if (this.disposed) return { allowed: false, reason: "game-disposed" };
         if (!this.tracked) return { allowed: true };
         return this.manager.join(playerId, this.gameKey);
     }
 
     /**原子加入多个玩家：任意一个被拒绝时，不写入任何新 membership。*/
     joinAll(playerIds: readonly string[]): ParticipationBatchDecision {
+        if (this.disposed) return { allowed: false, playerId: playerIds[0] ?? "", reason: "game-disposed" };
         if (!this.tracked) return { allowed: true };
         return this.manager.joinAll(playerIds, this.gameKey);
     }
@@ -75,7 +97,11 @@ export class GameParticipation {
 
     /** @internal Game teardown: release ownership without re-entering subscribers. */
     _clearForDispose(): readonly string[] {
-        if (!this.tracked) return [];
+        if (this.disposed) return [];
+        this.disposed = true;
+        for (const sub of this.subscriptions) sub.unsubscribe();
+        this.subscriptions.clear();
+        if (!this.ownsMemberships) return [];
         return this.manager.releaseGame(this.gameKey, { silent: true });
     }
 }

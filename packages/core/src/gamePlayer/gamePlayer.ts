@@ -9,7 +9,7 @@ import {
 
 /**游戏玩家基类 */
 export class GamePlayer {
-    private readonly _player: Player;
+    private _player: Player;
     private _isActive = true;
     public readonly id: string;
     public readonly name: string;
@@ -41,6 +41,12 @@ export class GamePlayer {
      */
     _setActive(active: boolean) {
         this._isActive = active;
+    }
+
+    /** @internal 重连后保留队伍中的 wrapper 和游戏数据，替换失效的原生句柄。 */
+    _rebind(player: Player) {
+        if (player.id !== this.id) throw new Error("GamePlayer id mismatch");
+        if (player.isValid) this._player = player;
     }
 
     /**获取player

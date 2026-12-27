@@ -85,7 +85,13 @@ export class GamePlayerManager<T extends GamePlayer = GamePlayer> {
             };
         }
 
-        const player = this.ensurePlayer(p);
+        let player: T;
+        try {
+            player = this.ensurePlayer(p);
+        } catch (error) {
+            if (!wasParticipant) this.participation.leave(p.id, "join-wrapper-rollback");
+            throw error;
+        }
         this.traceOnlinePlayer(p);
 
         // Joined 描述真实 membership 迁移；重复 join() 只保留 Acquire 尝试。
@@ -286,6 +292,8 @@ export class GamePlayerManager<T extends GamePlayer = GamePlayer> {
         if (!gamePlayer) {
             gamePlayer = new this.playerConstructor(p);
             this.players.set(p.id, gamePlayer);
+        } else {
+            gamePlayer._rebind(p);
         }
         gamePlayer._setActive(true);
         return gamePlayer;

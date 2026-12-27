@@ -249,6 +249,24 @@ test("disconnect grace period can reconnect before timeout or leave after timeou
     env.reset();
 });
 
+test("a new native handle replaces a disconnected handle without losing the wrapper", () => {
+    const env = new BEGameTestEngine();
+    env.reset();
+    try {
+        const alice = env.connectPlayer("alice", "Alice");
+        const game = env.startGame(TraceGame, { initialPlayer: alice });
+        const wrapper = game.playerManager.get(alice);
+        env.disconnectPlayer("alice");
+        const next = { id: "alice", name: "Alice", isValid: true };
+        expect(game.playerManager.get(next)).toBe(wrapper);
+        expect(wrapper.player).toBe(next);
+        game.playerManager.get(alice);
+        expect(wrapper.player).toBe(next);
+    } finally {
+        env.reset();
+    }
+});
+
 test("last online player explicitly leaving stops an empty game without a disconnect event", async () => {
     const env = new BEGameTestEngine();
     env.reset();
