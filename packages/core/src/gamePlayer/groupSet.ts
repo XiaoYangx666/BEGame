@@ -151,7 +151,7 @@ export class PlayerGroupSet<T extends GamePlayer = GamePlayer, TData = any> {
     removePlayer(player: T | Player, reason = "manual"): number {
         let removed = 0;
         for (const group of this.groups) {
-            if (!group.hasId(player.id)) continue;
+            if (!group.has(player)) continue;
             group.delete(player, reason);
             removed++;
         }
@@ -228,5 +228,61 @@ export class PlayerGroupSet<T extends GamePlayer = GamePlayer, TData = any> {
     /** 判断玩家 ID 是否存在于集合。 */
     has(id: string) {
         return this.findGroupById(id) !== undefined;
+    }
+}
+
+/**
+ * An opt-in partition (e.g. red vs blue). Ordinary PlayerGroupSet remains an
+ * overlapping union. Calling team.add() also goes through this assignment path.
+ */
+export class ExclusivePlayerGroupSet<T extends GamePlayer = GamePlayer, TData = any>
+    extends PlayerGroupSet<T, TData> {
+    constructor(groups: PlayerGroup<T, TData>[] = []) {
+        super();
+        try {
+            for (const group of groups) this.addGroup(group);
+        } catch (error) {
+            this.clear();
+            throw error;
+        }
+    }
+
+    override addGroup(group: PlayerGroup<T, TData>) {
+        if (this.getGroups().includes(group)) return this;
+        for (const player of group) {
+            if (this.has(player.id)) throw new Error(`Duplicate team assignment: ${player.id}`);
+        }
+        group._exclusive(player => this.assign(player, group), this);
+        return super.addGroup(group);
+    }
+
+    override removeGroup(group: PlayerGroup<T, TData>) {
+        if (this.getGroups().includes(group)) group._exclusive(undefined);
+        return super.removeGroup(group);
+    }
+
+    override clear() {
+        for (const group of this.getGroups()) group._exclusive(undefined);
+        return super.clear();
+    }
+
+    assign(player: T, target: PlayerGroup<T, TData>) {
+        if (!this.getGroups().includes(target)) throw new Error("Unknown team");
+        if (player.session && !player.session.isActive) throw new Error("Closed participation");
+        const previous = this.findGroupById(player.id);
+        const existing = previous?.getById(player.id);
+        if (existing && existing !== player && existing.isActive) {
+            throw new Error(`Conflicting player wrapper: ${player.id}`);
+        }
+        // Validate and insert without publishing. Both notifications see the
+        // final assignment; a reentrant move cancels the superseded add event.
+        const notify = target._insert(player);
+        if (previous && previous !== target && existing) previous.delete(existing, "team-change");
+        notify?.();
+        return this;
+    }
+
+    override clone(): ExclusivePlayerGroupSet<T, TData> {
+        return new ExclusivePlayerGroupSet(this.getGroups().map(group => group.clone()));
     }
 }

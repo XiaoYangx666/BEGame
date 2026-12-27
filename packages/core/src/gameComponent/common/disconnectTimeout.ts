@@ -72,12 +72,14 @@ export class DisconnectTimeoutComponent<
                 return;
             }
 
+            // An earlier left listener may already have rejoined the same id.
+            this.cancelTimeout(playerId, "new-session");
             // Runtime join(playerId) can restore an offline participant after
             // this component has attached, without another connection event.
             // Wait until join()/joinAll() have finished creating wrappers and
             // adding players to any configured group scope.
             this.runner.runDelay(() => {
-                if (!this.isAttached || !this.isInScope(playerId)) return;
+                if (!this.isAttached || !event.session.isActive || !this.isInScope(playerId)) return;
                 const onlinePlayer = Game.server.getPlayer(playerId);
                 if (onlinePlayer) this.state.playerManager.get(onlinePlayer);
                 else this.startTimeout(playerId);
@@ -130,17 +132,20 @@ export class DisconnectTimeoutComponent<
 
     private handleOffline(playerId: string) {
         if (!this.isInScope(playerId)) return;
+        const session = this.state.participation.session(playerId);
         this.options?.onOffline?.(
             playerId,
             this.state.playerManager.getById(playerId)
         );
-        this.startTimeout(playerId);
+        if (session?.isActive && this.isAttached) this.startTimeout(playerId);
     }
 
     private startTimeout(playerId: string, deferImmediate = false) {
         if (this.timers.has(playerId)) return;
 
         const timeout = this.options?.timeout ?? Duration.fromSeconds(30);
+        const session = this.state.participation.session(playerId);
+        if (!session) return;
         this.trace.builtin(BuiltinTraceEventType.DisconnectTimeoutStarted, {
             player: this.trace.player(
                 playerId,
@@ -151,6 +156,7 @@ export class DisconnectTimeoutComponent<
         if (timeout.ticks <= 0) {
             if (deferImmediate) {
                 const runnerId = this.runner.runDelay(() => {
+                    if (!session.isActive) return;
                     this.timers.delete(playerId);
                     this.handleTimeout(playerId);
                 }, 1);
@@ -162,6 +168,7 @@ export class DisconnectTimeoutComponent<
         }
 
         const runnerId = this.runner.runDelay(() => {
+            if (!session.isActive) return;
             this.timers.delete(playerId);
             this.handleTimeout(playerId);
         }, timeout.ticks);
@@ -184,6 +191,7 @@ export class DisconnectTimeoutComponent<
 
     private handleTimeout(playerId: string) {
         if (!this.isInScope(playerId)) return;
+        const session = this.state.participation.session(playerId);
 
         // online 事件与 timeout 落在同一 tick 时，以服务器当前状态为准。
         if (Game.server.isOnline(playerId)) {
@@ -206,7 +214,7 @@ export class DisconnectTimeoutComponent<
                     this.options?.releaseOnTimeout ??
                     this.options?.shouldRelease ??
                     false;
-                if (releaseOnTimeout && this.state.playerManager.hasParticipant(playerId)) {
+                if (releaseOnTimeout && session?.isActive) {
                     this.state.playerManager.leave(playerId, "disconnect-timeout");
                 }
                 this.stopIfScopedEmpty();

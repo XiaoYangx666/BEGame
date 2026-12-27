@@ -17,11 +17,12 @@ export class PlayerGroupBuilder<T extends GamePlayer = GamePlayer> {
     emptyGroup<TData = undefined>(
         ...rest: TData extends undefined ? [] : [data: TData]
     ): PlayerGroup<T, TData> {
-        return new PlayerGroup<T, TData>(
+        const group = new PlayerGroup<T, TData>(
             this.playerManager.playerConstructor,
             [],
             rest[0] as TData
         );
+        return this.playerManager.isObserver ? group : group._manage(this.playerManager);
     }
 
     /**
@@ -36,7 +37,7 @@ export class PlayerGroupBuilder<T extends GamePlayer = GamePlayer> {
             this.playerManager.playerConstructor,
             players.map((p) => this.requirePlayer(p)),
             rest[0] as TData
-        );
+        )._manage(this.playerManager);
     }
 
     /** 从已有 PlayerGroup 创建 engine PlayerGroup */
@@ -46,9 +47,14 @@ export class PlayerGroupBuilder<T extends GamePlayer = GamePlayer> {
     ) {
         return new PlayerGroup(
             this.playerManager.playerConstructor,
-            group.getAllPlayers().map((p) => this.requirePlayer(p)),
+            group.getAll().flatMap(member => {
+                // A daemon visitor becomes inactive as soon as the match claims it.
+                const current = this.playerManager.getById(member.id);
+                if (current?.isValid) return [current];
+                return member.player ? [this.requirePlayer(member.player)] : [];
+            }),
             rest[0] as TData
-        );
+        )._manage(this.playerManager);
     }
 
     /**从某个区域中的已参与玩家创建 */
@@ -70,7 +76,7 @@ export class PlayerGroupBuilder<T extends GamePlayer = GamePlayer> {
             this.playerManager.playerConstructor,
             players.map((p) => this.requirePlayer(p)),
             rest[0] as TData
-        );
+        )._manage(this.playerManager);
     }
 
     /**从所有已参与且在线的玩家创建 */
@@ -84,7 +90,7 @@ export class PlayerGroupBuilder<T extends GamePlayer = GamePlayer> {
                 .map((p) => this.playerManager.get(p))
                 .filter((p): p is T => p !== undefined),
             rest[0] as TData
-        );
+        )._manage(this.playerManager);
     }
 
     private requirePlayer(player: Player): T {

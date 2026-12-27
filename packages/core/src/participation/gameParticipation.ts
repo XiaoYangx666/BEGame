@@ -1,5 +1,5 @@
 import type { ParticipationDecision } from "./policy";
-import { ParticipationManager, type ParticipationChange } from "./participationManager";
+import type { ParticipationManager, ParticipationChange, ParticipationSession, PrepareAdmission } from "./participationManager";
 import type { CustomEventSignal } from "../gameEvent/eventSignal";
 import type { Subscription } from "../gameEvent/subscription";
 
@@ -48,17 +48,46 @@ export class GameParticipation {
         return this.ownsMemberships && !this.disposed;
     }
 
+    get isObserver(): boolean { return !this.ownsMemberships; }
+    get isDisposed(): boolean { return this.disposed; }
+
+    session(playerId: string): ParticipationSession | undefined {
+        return this.tracked ? this.manager.session(playerId, this.gameKey) : undefined;
+    }
+
+    /** A lobby may interact only with players who have no formal owner. */
+    canObserve(playerId: string): boolean {
+        return !this.disposed && !this.manager.has(playerId);
+    }
+
+    /** @internal */
+    _observe(playerId: string) {
+        if (this.disposed) throw new Error("Cannot observe from a disposed game");
+        return this.manager.observe(playerId);
+    }
+
+    /** @internal Stage wrappers in the same transaction as the registry entries. */
+    _acquire(ids: readonly string[], prepare: PrepareAdmission): ParticipationBatchDecision {
+        if (!this.tracked) return { allowed: false, playerId: ids[0] ?? "", reason: "game-disposed" };
+        return this.manager._acquire(ids, this.gameKey, sessions => {
+            const install = prepare(sessions);
+            if (this.disposed) throw new Error("Game disposed during admission");
+            return install;
+        });
+    }
+
     join(playerId: string): ParticipationDecision {
         if (this.disposed) return { allowed: false, reason: "game-disposed" };
         if (!this.tracked) return { allowed: true };
-        return this.manager.join(playerId, this.gameKey);
+        const result = this.joinAll([playerId]);
+        return result.allowed ? result : { allowed: false, ...(result.reason && { reason: result.reason }) };
     }
 
     /**原子加入多个玩家：任意一个被拒绝时，不写入任何新 membership。*/
     joinAll(playerIds: readonly string[]): ParticipationBatchDecision {
         if (this.disposed) return { allowed: false, playerId: playerIds[0] ?? "", reason: "game-disposed" };
         if (!this.tracked) return { allowed: true };
-        return this.manager.joinAll(playerIds, this.gameKey);
+        return this._acquire(playerIds, () => () => {});
     }
 
     leave(playerId: string, reason = "leave"): boolean {

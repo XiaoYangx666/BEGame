@@ -1,273 +1,245 @@
-import {
-    ExclusiveParticipationPolicy,
-    ParticipationDecision,
-    ParticipationPolicy,
-} from "./policy";
+import { ExclusiveParticipationPolicy, type ParticipationDecision, type ParticipationPolicy } from "./policy";
 import type { ParticipationBatchDecision } from "./gameParticipation";
 import type { CustomEventSignal } from "../gameEvent/eventSignal";
-import type { Subscription } from "../gameEvent/subscription";
+import { closeSession } from "./sessionCleanup";
+
+/** One admission, including offline grace. Compare by identity, not by gameKey. */
+export interface ParticipationSession {
+    readonly gameKey: string;
+    readonly playerId: string;
+    readonly isActive: boolean;
+}
+
+class Session implements ParticipationSession {
+    constructor(
+        readonly playerId: string,
+        readonly gameKey: string,
+        private readonly registry: ParticipationManager
+    ) {}
+
+    get isActive(): boolean {
+        return this.registry.session(this.playerId, this.gameKey) === this;
+    }
+}
 
 export interface ParticipationChange {
     readonly gameKey: string;
     readonly playerId: string;
+    readonly session: ParticipationSession;
     readonly type: "joined" | "left";
     readonly reason?: string;
 }
 
-/**
- * 维护玩家与游戏实例之间的参与关系。
- *
- * 同时维护 player -> games 与 game -> players 两个索引：
- * - 前者服务加入策略与 leaveAll；
- * - 后者服务房间成员查询、AutoStop 与整局释放。
- *
- * 两个索引只通过 add/removeMembership 修改，避免出现双向状态漂移。
- */
+/** @internal Prepare all fallible work first. The returned commit only installs prepared values. */
+export type PrepareAdmission = (sessions: readonly ParticipationSession[]) => () => void;
+
+type Observer = (event: ParticipationChange) => void;
+
 export class ParticipationManager {
-    private readonly memberships = new Map<string, Set<string>>();
-    private readonly gameMembers = new Map<string, Set<string>>();
+    private readonly memberships = new Map<string, Map<string, Session>>();
+    private readonly gameMembers = new Map<string, Map<string, Session>>();
+    private readonly changeSubscribers = new Map<string, Set<Observer>>();
+    private readonly pendingExits = new Map<string, Map<string, object>>();
+    private readonly observations = new Map<string, Set<() => void>>();
+    private preparing = false;
 
-    // Subscribers belong to the game instance, not to its current member count.
-    // An empty-but-running game must keep receiving future join/leave events.
-    private readonly changeSubscribers = new Map<
-        string,
-        Set<(event: ParticipationChange) => void>
-    >();
+    constructor(private policy: ParticipationPolicy = new ExclusiveParticipationPolicy()) {}
 
-    constructor(
-        private policy: ParticipationPolicy = new ExclusiveParticipationPolicy()
-    ) {}
+    session(playerId: string, gameKey: string): ParticipationSession | undefined {
+        return this.memberships.get(playerId)?.get(gameKey);
+    }
 
-    changesFor(gameKey: string): CustomEventSignal<ParticipationChange> {
+    /** @internal A lobby view expires permanently on the next admission. */
+    observe(playerId: string): { current: () => boolean; dispose: () => void } {
+        let active = !this.has(playerId);
+        const expire = () => { active = false; };
+        const leases = this.observations.get(playerId) ?? new Set<() => void>();
+        if (active) {
+            leases.add(expire);
+            this.observations.set(playerId, leases);
+        }
         return {
-            subscribe: (
-                callback: (event: ParticipationChange) => void
-            ): Subscription => {
-                const callbacks =
-                    this.changeSubscribers.get(gameKey) ?? new Set();
-                callbacks.add(callback);
-                this.changeSubscribers.set(gameKey, callbacks);
-
-                let active = true;
-                return {
-                    unsubscribe: () => {
-                        if (!active) return;
-                        active = false;
-                        callbacks.delete(callback);
-                        if (callbacks.size === 0) {
-                            this.changeSubscribers.delete(gameKey);
-                        }
-                    },
-                };
+            current: () => active,
+            dispose: () => {
+                if (!active) return;
+                expire();
+                leases.delete(expire);
+                if (!leases.size) this.observations.delete(playerId);
             },
         };
     }
 
-    private emitChange(event: ParticipationChange): void {
-        for (const callback of [
-            ...(this.changeSubscribers.get(event.gameKey) ?? []),
-        ]) {
+    /**
+     * Capture BEFORE releasing ownership. Even an intervening join followed by a
+     * second leave cancels the action. Only outstanding actions retain an entry.
+     */
+    guardExit(playerId: string, action = "default"): () => boolean {
+        const token = {};
+        const actions = this.pendingExits.get(playerId) ?? new Map<string, object>();
+        actions.set(action, token);
+        this.pendingExits.set(playerId, actions);
+        return () => {
+            if (this.pendingExits.get(playerId)?.get(action) !== token) return false;
+            actions.delete(action);
+            if (!actions.size) this.pendingExits.delete(playerId);
+            return !this.has(playerId);
+        };
+    }
+
+    changesFor(gameKey: string): CustomEventSignal<ParticipationChange> {
+        return {
+            subscribe: (callback) => {
+                const callbacks = this.changeSubscribers.get(gameKey) ?? new Set<Observer>();
+                callbacks.add(callback);
+                this.changeSubscribers.set(gameKey, callbacks);
+                return { unsubscribe: () => {
+                    if (!callbacks.delete(callback)) return;
+                    if (!callbacks.size && this.changeSubscribers.get(gameKey) === callbacks) {
+                        this.changeSubscribers.delete(gameKey);
+                    }
+                } };
+            },
+        };
+    }
+
+    private emitChange(session: Session, type: ParticipationChange["type"], reason?: string): void {
+        const { playerId, gameKey } = session;
+        const event: ParticipationChange = { playerId, gameKey, session, type, ...(reason && { reason }) };
+        for (const callback of [...(this.changeSubscribers.get(gameKey) ?? [])]) {
+            // A preceding listener may have synchronously replaced this admission.
+            if (type === "joined" ? !session.isActive : this.has(playerId, gameKey)) break;
             try {
                 callback(event);
             } catch (error) {
-                console.error(
-                    "Participation change callback error:",
-                    error
-                );
+                console.error("Participation change callback error:", error);
             }
         }
     }
 
-    setPolicy(policy: ParticipationPolicy) {
-        this.policy = policy;
-    }
+    setPolicy(policy: ParticipationPolicy) { this.policy = policy; }
+    getPolicy(): ParticipationPolicy { return this.policy; }
 
-    getPolicy(): ParticipationPolicy {
-        return this.policy;
-    }
-
-    /**尝试让玩家加入一个游戏。重复加入同一个 gameKey 是幂等操作。*/
     join(playerId: string, gameKey: string): ParticipationDecision {
-        if (this.has(playerId, gameKey)) return { allowed: true };
-
-        const decision = this.evaluateJoin(playerId, gameKey);
-        if (!decision.allowed) return decision;
-
-        this.addMembership(playerId, gameKey);
-        this.emitChange({ gameKey, playerId, type: "joined" });
-        return decision;
+        const result = this.joinAll([playerId], gameKey);
+        if (result.allowed) return result;
+        return { allowed: false, ...(result.reason && { reason: result.reason }) };
     }
 
-    /**
-     * 原子加入一组玩家。
-     *
-     * 先整体校验；只要任意一个被拒绝，不写入任何新 membership。
-     */
-    joinAll(
-        playerIds: readonly string[],
-        gameKey: string
-    ): ParticipationBatchDecision {
-        const uniquePlayerIds = [...new Set(playerIds)];
+    joinAll(playerIds: readonly string[], gameKey: string): ParticipationBatchDecision {
+        return this._acquire(playerIds, gameKey);
+    }
 
-        for (const playerId of uniquePlayerIds) {
-            if (this.has(playerId, gameKey)) continue;
-            const decision = this.evaluateJoin(playerId, gameKey);
-            if (!decision.allowed) {
-                return {
-                    allowed: false,
-                    playerId,
-                    ...(decision.reason
-                        ? { reason: decision.reason }
-                        : {}),
-                };
+    /** @internal No user notifications until both indexes and all wrappers are installed. */
+    _acquire(ids: readonly string[], gameKey: string, prepare?: PrepareAdmission): ParticipationBatchDecision {
+        if (this.preparing) throw new Error("Cannot join during participation policy or wrapper construction");
+        const sessions: Session[] = [];
+        const added: Session[] = [];
+        const retained: Session[] = [];
+        this.preparing = true;
+        try {
+            for (const playerId of new Set(ids)) {
+                const current = this.memberships.get(playerId);
+                let session = current?.get(gameKey);
+                if (session) {
+                    retained.push(session);
+                } else {
+                    const decision = this.policy.canJoin({
+                        playerId, targetGameKey: gameKey,
+                        currentGameKeys: current ? [...current.keys()] : [],
+                    });
+                    if (!decision.allowed) {
+                        return { allowed: false, playerId, ...(decision.reason && { reason: decision.reason }) };
+                    }
+                    session = new Session(playerId, gameKey, this);
+                    added.push(session);
+                }
+                sessions.push(session);
             }
+            const install = prepare?.(sessions);
+            // A constructor can release an earlier member or stop its own game.
+            const revoked = retained.find(s => !s.isActive);
+            if (revoked) return { allowed: false, playerId: revoked.playerId, reason: "join-superseded" };
+            // Installation is private, synchronous and free of observers.
+            install?.();
+            for (const session of added) {
+                const { playerId } = session;
+                const games = this.memberships.get(playerId) ?? new Map<string, Session>();
+                const players = this.gameMembers.get(gameKey) ?? new Map<string, Session>();
+                games.set(gameKey, session);
+                players.set(playerId, session);
+                this.memberships.set(playerId, games);
+                this.gameMembers.set(gameKey, players);
+                this.pendingExits.delete(playerId);
+                this.observations.get(playerId)?.forEach(expire => expire());
+                this.observations.delete(playerId);
+            }
+        } finally {
+            this.preparing = false;
         }
 
-        const newPlayerIds = uniquePlayerIds.filter(
-            (id) => !this.has(id, gameKey)
-        );
+        for (const session of added) this.emitChange(session, "joined");
+        const lost = sessions.find(session => !session.isActive);
+        if (!lost) return { allowed: true };
 
-        for (const playerId of newPlayerIds) {
-            this.addMembership(playerId, gameKey);
-        }
-        // 整批 commit 完成后才通知观察者，避免看到半完成状态。
-        for (const playerId of newPlayerIds) {
-            this.emitChange({ gameKey, playerId, type: "joined" });
-        }
-        return { allowed: true };
+        // A listener changed the batch. Never release pre-existing or replacement sessions.
+        this.release(added, "join-superseded");
+        return { allowed: false, playerId: lost.playerId, reason: "join-superseded" };
     }
 
-    private evaluateJoin(
-        playerId: string,
-        gameKey: string
-    ): ParticipationDecision {
-        const current = this.memberships.get(playerId);
-        return this.policy.canJoin({
-            playerId,
-            targetGameKey: gameKey,
-            currentGameKeys: current ? [...current] : [],
-        });
-    }
-
-    private addMembership(playerId: string, gameKey: string) {
-        const games = this.memberships.get(playerId) ?? new Set<string>();
-        games.add(gameKey);
-        this.memberships.set(playerId, games);
-
-        const players = this.gameMembers.get(gameKey) ?? new Set<string>();
-        players.add(playerId);
-        this.gameMembers.set(gameKey, players);
-    }
-
-    private removeMembership(playerId: string, gameKey: string): boolean {
-        const games = this.memberships.get(playerId);
-        if (!games?.delete(gameKey)) return false;
-
-        if (games.size === 0) {
-            this.memberships.delete(playerId);
+    private release(sessions: readonly Session[], reason: string, silent = false): void {
+        const removed = sessions.filter(session => session.isActive);
+        for (const { playerId, gameKey } of removed) {
+            const games = this.memberships.get(playerId)!;
+            const players = this.gameMembers.get(gameKey)!;
+            games.delete(gameKey);
+            players.delete(playerId);
+            if (!games.size) this.memberships.delete(playerId);
+            if (!players.size) this.gameMembers.delete(gameKey);
         }
-
-        const players = this.gameMembers.get(gameKey);
-        players?.delete(playerId);
-        if (players?.size === 0) {
-            this.gameMembers.delete(gameKey);
+        for (const session of removed) closeSession(session, silent);
+        if (!silent) {
+            for (const session of removed) this.emitChange(session, "left", reason);
         }
-
-        return true;
     }
 
     leave(playerId: string, gameKey: string, reason = "leave"): boolean {
-        if (!this.removeMembership(playerId, gameKey)) return false;
-
-        this.emitChange({ gameKey, playerId, type: "left", reason });
+        const session = this.memberships.get(playerId)?.get(gameKey);
+        if (!session) return false;
+        this.release([session], reason);
         return true;
     }
 
-    leaveAll(playerId: string): readonly string[] {
-        const games = this.memberships.get(playerId);
-        if (!games) return [];
-
-        // 先取快照再统一修改；membership 集合会在 removeMembership 中变化。
-        const gameKeys = [...games];
-        for (const gameKey of gameKeys) {
-            this.removeMembership(playerId, gameKey);
-        }
-
-        // 所有索引修改完毕后再通知，观察者看到的是完整最终状态。
-        for (const gameKey of gameKeys) {
-            this.emitChange({
-                gameKey,
-                playerId,
-                type: "left",
-                reason: "leave-all",
-            });
-        }
-        return gameKeys;
+    leaveAll(playerId: string, reason = "leave-all"): readonly string[] {
+        const sessions = [...(this.memberships.get(playerId)?.values() ?? [])];
+        this.release(sessions, reason);
+        return sessions.map(s => s.gameKey);
     }
 
-    /**
-     * Release every membership of a game. Ordinary clear() broadcasts actual
-     * removals; only the owning Game's teardown may request silent cleanup.
-     */
-    releaseGame(
-        gameKey: string,
-        options: { readonly silent?: boolean; readonly reason?: string } = {}
-    ): readonly string[] {
-        const players = this.gameMembers.get(gameKey);
-        if (!players) return [];
-
-        const releasedPlayers = [...players];
-        for (const playerId of releasedPlayers) {
-            this.removeMembership(playerId, gameKey);
-        }
-
-        // Commit the full batch before observers can react to a partial clear.
-        if (!options.silent) {
-            for (const playerId of releasedPlayers) {
-                this.emitChange({
-                    gameKey,
-                    playerId,
-                    type: "left",
-                    reason: options.reason ?? "game-clear",
-                });
-            }
-        }
-        return releasedPlayers;
+    releaseGame(gameKey: string, options: { readonly silent?: boolean; readonly reason?: string } = {}): readonly string[] {
+        const sessions = [...(this.gameMembers.get(gameKey)?.values() ?? [])];
+        this.release(sessions, options.reason ?? "game-clear", options.silent);
+        return sessions.map(s => s.playerId);
     }
 
     has(playerId: string, gameKey?: string): boolean {
         const games = this.memberships.get(playerId);
-        return gameKey === undefined
-            ? (games?.size ?? 0) > 0
-            : games?.has(gameKey) === true;
+        return gameKey === undefined ? !!games?.size : games?.has(gameKey) === true;
     }
 
     getGames(playerId: string): readonly string[] {
-        return [...(this.memberships.get(playerId) ?? [])];
+        return [...(this.memberships.get(playerId)?.keys() ?? [])];
     }
 
-    /** 获取目标游戏全部 membership，按加入该游戏的顺序返回。 */
     getPlayers(gameKey: string): readonly string[] {
-        return [...(this.gameMembers.get(gameKey) ?? [])];
+        return [...(this.gameMembers.get(gameKey)?.keys() ?? [])];
     }
 
-    hasPlayers(gameKey: string): boolean {
-        return (this.gameMembers.get(gameKey)?.size ?? 0) > 0;
-    }
-
-    getPlayerCount(gameKey: string): number {
-        return this.gameMembers.get(gameKey)?.size ?? 0;
-    }
-
-    get playerCount(): number {
-        return this.memberships.size;
-    }
-
+    hasPlayers(gameKey: string): boolean { return this.gameMembers.has(gameKey); }
+    getPlayerCount(gameKey: string): number { return this.gameMembers.get(gameKey)?.size ?? 0; }
+    get playerCount(): number { return this.memberships.size; }
     get membershipCount(): number {
         let count = 0;
-        for (const games of this.memberships.values()) {
-            count += games.size;
-        }
+        for (const games of this.memberships.values()) count += games.size;
         return count;
     }
 }

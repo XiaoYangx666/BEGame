@@ -106,17 +106,19 @@ export class RegionTeamChooser<
         configData: RegionTeamChooserData<P>
     ) {
         const newTeam = configData.team;
-        const alreadyInTeam = newTeam.has(gamePlayer);
+        const alreadyInTeam = newTeam.getById(gamePlayer.id) === gamePlayer;
         configData.onEnter?.(gamePlayer);
+        if (!gamePlayer.isValid || !this.isAttached) return;
 
         this.options?.config.forEach((d) => {
-            if (d.team !== newTeam) {
+            if (d.team !== newTeam && !newTeam._sharesPartition(d.team)) {
                 d.team.delete(gamePlayer);
             }
         });
 
+        if (!gamePlayer.isValid || !this.isAttached) return;
         newTeam.add(gamePlayer);
-        if (!alreadyInTeam) {
+        if (!alreadyInTeam && gamePlayer.isValid && newTeam.getById(gamePlayer.id) === gamePlayer) {
             configData.onJoin?.(gamePlayer);
         }
     }

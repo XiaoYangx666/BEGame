@@ -3,6 +3,18 @@
 临时小游戏需要自动收尾：玩家掉线后给一段重连宽限，房间真正没人后停局。
 BEGame 把这两件事拆成两个可组合的组件，都不包含具体游戏的规则。
 
+## 一次参与的边界
+
+`playerManager.join(player)` 成功后，`result.player.session` 表示本次参与。重复加入、掉线宽限和重连都保留同一对象。离场后会话永久失效，即使同 tick 重进同名房间也会得到新对象。表单和延迟操作应捕获原 wrapper，在回调中检查 `member.isValid`，再通过 `member.player` 取得当前原生句柄。`getById` 在离场清理时仍可返回失效对象；判断归属用 `participation.has(id)`。
+
+`joinAll` 按 ID 去重并保留第一次出现的次序。资格拒绝或构造 wrapper 抛错时不会新增任何参与关系。`joined` 触发时整批已可查询；若监听器同步转移成员，调用返回 `join-superseded`，释放本批新增且仍属于原会话的成员。已发布的事件和玩法自行执行的原生操作无法回滚。
+
+大厅使用 `playerManager.view(player)`，与正式参赛者分开缓存。正式入场后旧观察对象失效；退出比赛后需重新获取。`view` 只约束 wrapper 提供的方法，玩法直接持有的原生 `Player` 仍应自行检查归属。`/hub` 一类退场操作可在释放前调用 `manager.participation.guardExit(id)`，在下一个可写 tick 调用返回的单次检查函数；期间有任何新入场都会取消这次操作。
+
+用 `groupBuilder.emptyGroup()`、`fromPlayers()` 或 `fromGroup()` 建立正式名单。成员必须属于当前游戏，离场时同步从名单移除；`removed` 通知延至可写 tick，若已重新入组则跳过。手动 `new PlayerGroup()` 和 `clone()` 保留独立名单语义，适合候场和快照。旧的 `bindParticipantGroups()` 只用于兼容手建组，清理延迟一 tick。
+
+普通 `PlayerGroupSet` 支持交叉名单。互斥阵营使用 `new ExclusivePlayerGroupSet([red, blue])`，初始重复分队会抛错。`teams.assign(member, blue)` 和 `blue.add(member)` 都会先完成换队，再通知观察者。
+
 ## 基本配置
 
 组件挂在游戏的常驻根 State 上，而不是随回合替换的子 State：

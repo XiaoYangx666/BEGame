@@ -6,11 +6,13 @@ import {
     RawMessage,
     TitleDisplayOptions,
 } from "@minecraft/server";
+import type { ParticipationSession } from "../participation/participationManager";
 
 /**游戏玩家基类 */
 export class GamePlayer {
     private _player: Player;
-    private _isActive = true;
+    private _session?: ParticipationSession;
+    private observerAllowed?: () => boolean;
     public readonly id: string;
     public readonly name: string;
 
@@ -27,20 +29,24 @@ export class GamePlayer {
 
     /**该 GamePlayer 是否仍属于当前游戏生命周期。*/
     get isActive(): Readonly<boolean> {
-        return this._isActive;
+        return this._session?.isActive ?? this.observerAllowed?.() ?? true;
     }
+
+    get session(): ParticipationSession | undefined { return this._session; }
 
     /**当前是否可以安全执行玩家操作。*/
     get isValid(): Readonly<boolean> {
-        return this.isOnline && this.isActive;
+        return this.isActive && this.isOnline;
     }
 
-    /**
-     * SAPIGame 内部生命周期入口。
-     * 游戏代码通常不应直接调用；membership 由 GamePlayerManager / Participation 管理。
-     */
-    _setActive(active: boolean) {
-        this._isActive = active;
+    /** @internal A wrapper belongs to exactly one admission or one observer scope. */
+    _bind(owner: ParticipationSession | (() => boolean)) {
+        if (this._session || this.observerAllowed) throw new Error("GamePlayer already bound");
+        if (typeof owner === "function") this.observerAllowed = owner;
+        else {
+            if (owner.playerId !== this.id) throw new Error("GamePlayer id mismatch");
+            this._session = owner;
+        }
     }
 
     /** @internal 重连后保留队伍中的 wrapper 和游戏数据，替换失效的原生句柄。 */

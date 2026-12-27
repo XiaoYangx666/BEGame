@@ -38,6 +38,12 @@ export interface DisposeAllOptions {
 
 export class GameManager implements GameEngineOwner {
     private games: Map<string, GameEngine<any, any>> = new Map();
+    private readonly constructing = new Map<string, (() => void) | undefined>();
+
+    /** @internal Called by the base engine before running game-owned code. */
+    _trackConstruction(key: string, rollback: () => void) {
+        if (this.constructing.has(key)) this.constructing.set(key, rollback);
+    }
     private readonly logger = new Logger(this.constructor.name);
     public readonly participation: ParticipationManager;
     private traceRuntime?: TraceRuntime;
@@ -93,7 +99,7 @@ export class GameManager implements GameEngineOwner {
         tag?: string
     ): T {
         const key = this.buildKey(game, tag);
-        if (this.games.has(key)) {
+        if (this.games.has(key) || this.constructing.has(key)) {
             throw new GameManagerError(`已存在游戏: ${key}`);
         }
 
@@ -105,6 +111,7 @@ export class GameManager implements GameEngineOwner {
         });
 
         let gameInstance: T;
+        this.constructing.set(key, undefined);
         try {
             gameInstance = new game(this, key, config);
             traceSession?.game.builtin(BuiltinTraceEventType.GameCreated, {
@@ -112,12 +119,20 @@ export class GameManager implements GameEngineOwner {
                 gameKey: key,
             });
         } catch (constructError) {
+            const rollback = this.constructing.get(key);
+            try {
+                rollback?.();
+            } catch (cleanupError) {
+                constructError = new AggregateError([constructError, cleanupError], `Game ${key} construction rollback failed`);
+            }
             traceSession?.game.builtin(BuiltinTraceEventType.GameStartFailed, {
                 stage: "construct",
                 error: traceErrorValue(constructError),
             });
             this.trace.endSession(key, "aborted", "game-construction-failed");
             throw constructError;
+        } finally {
+            this.constructing.delete(key);
         }
 
         const internal = gameInstance as any as GameEngineInternal;
@@ -246,12 +261,7 @@ export class GameManager implements GameEngineOwner {
 
     /**让玩家退出其当前参加的所有普通游戏。*/
     leavePlayerFromAll(playerId: string) {
-        const gameKeys = [...this.participation.getGames(playerId)];
-        for (const key of gameKeys) {
-            const game = this.games.get(key);
-            if (game) game.playerManager.leave(playerId, "manager-leave-all");
-            else this.participation.leave(playerId, key);
-        }
+        this.participation.leaveAll(playerId, "manager-leave-all");
     }
 
     stopAll() {

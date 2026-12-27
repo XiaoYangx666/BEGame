@@ -1,4 +1,5 @@
 import {
+    system,
     Player,
     PlayerSoundOptions,
     RawMessage,
@@ -11,6 +12,8 @@ import {
     ValidGamePlayer,
 } from "./gamePlayer";
 import { GroupMembershipSignal } from "./groupMembershipSignal";
+import { trackSession } from "../participation/sessionCleanup";
+import type { GamePlayerManager } from "./playerManager";
 
 class PlayerGroupError extends GameError {
     constructor(mes: string, options?: ErrorOptions) {
@@ -23,6 +26,10 @@ class PlayerGroupError extends GameError {
 export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
     private players: T[];
     private readonly playersById = new Map<string, T>();
+    private owner?: GamePlayerManager<T>;
+    private readonly untrack = new Map<string, () => void>();
+    private exclusive?: (player: T) => void;
+    private partition?: object;
     readonly changed = new GroupMembershipSignal<T>();
     readonly playerConstructor: GamePlayerConstructor<T>;
     readonly data: TData;
@@ -48,8 +55,45 @@ export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
         }
 
         this.data = data as TData;
-        this.players = players?.slice() ?? [];
-        this.rebuildIndex();
+        for (const player of players ?? []) {
+            if (!this.playersById.has(player.id)) this.playersById.set(player.id, player);
+        }
+        this.players = [...this.playersById.values()];
+    }
+
+    /** @internal GroupBuilder groups follow their members' exact sessions. */
+    _manage(owner: GamePlayerManager<T>) {
+        if (this.owner === owner) return this;
+        if (this.owner) throw new PlayerGroupError("Group already owned");
+        for (const player of this.players) this.validateOwner(owner, player);
+        this.owner = owner;
+        for (const player of this.players) this.track(player);
+        return this;
+    }
+
+    private validateOwner(owner: GamePlayerManager<T>, player: T) {
+        if (!player.session?.isActive || owner.getById(player.id) !== player) {
+            throw new PlayerGroupError(`Not a current participant: ${player.id}`);
+        }
+    }
+
+    private track(player: T) {
+        if (!this.owner) return;
+        this.untrack.set(player.id, trackSession(player.session!, silent => {
+            if (this.getById(player.id) !== player) return;
+            this.detach(player);
+            if (!silent) system.run(() => {
+                if (this.owner?.isDisposed || this.hasId(player.id)) return;
+                this.changed.publish({ type: "removed", player, reason: "participation-left" });
+            });
+        }));
+    }
+
+    /** @internal A team can participate in at most one exclusive assignment scope. */
+    _exclusive(assign?: (player: T) => void, partition?: object) {
+        if (assign && this.exclusive) throw new PlayerGroupError("Group already has an exclusive scope");
+        this.exclusive = assign;
+        this.partition = partition;
     }
 
     /** 组中玩家数量（包含下线玩家）。 */
@@ -78,44 +122,59 @@ export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
 
     /** 是否包含玩家。 */
     has(player: T | Player): boolean {
+        if (player instanceof GamePlayer && (player.session || !player.isActive)) {
+            return this.getById(player.id) === player;
+        }
         return this.hasId(player.id);
     }
 
+    /** @internal */
+    _sharesPartition(other: PlayerGroup<T, TData>) {
+        return this.partition !== undefined && this.partition === other.partition;
+    }
+
     add(player: T) {
+        if (this.exclusive) this.exclusive(player);
+        else this._insert(player)?.();
+        return this;
+    }
+
+    /** @internal Mutate first, then return the notification for atomic team moves. */
+    _insert(player: T): (() => void) | undefined {
         if (!(player instanceof this.playerConstructor)) {
             throw new PlayerGroupError(
                 `添加的player必须是${this.playerConstructor.name}`
             );
         }
-        if (!this.hasId(player.id)) {
-            this.players.push(player);
-            this.playersById.set(player.id, player);
-            this.changed.publish({ type: "added", player, reason: "manual" });
+        if (this.owner) this.validateOwner(this.owner, player);
+        const existing = this.getById(player.id);
+        if (existing) {
+            if (existing === player || existing.isActive) return;
+            this.detach(existing);
         }
-        return this;
+        this.players.push(player);
+        this.playersById.set(player.id, player);
+        this.track(player);
+        return () => {
+            if (this.getById(player.id) === player) {
+                this.changed.publish({ type: "added", player, reason: "manual" });
+            }
+        };
     }
 
     delete(player: T | Player, reason = "manual") {
         const indexed = this.playersById.get(player.id);
-        if (!indexed) return this;
-
-        const index = this.players.indexOf(indexed);
-        if (index === -1) {
-            // 理论上不应发生；自愈索引后保持幂等。
-            this.rebuildIndex();
-            return this;
-        }
-
-        const [removed] = this.players.splice(index, 1);
-        this.playersById.delete(removed.id);
-
-        // 兼容构造器历史上可能接收到重复 ID 的数组：删除第一项后，
-        // 若仍有同 ID wrapper，则恢复到下一项，保持旧 getById 语义。
-        const duplicate = this.players.find((item) => item.id === removed.id);
-        if (duplicate) this.playersById.set(duplicate.id, duplicate);
-
-        this.changed.publish({ type: "removed", player: removed, reason });
+        if (!indexed || !this.has(player)) return this;
+        this.detach(indexed);
+        this.changed.publish({ type: "removed", player: indexed, reason });
         return this;
+    }
+
+    private detach(player: T) {
+        this.players.splice(this.players.indexOf(player), 1);
+        this.playersById.delete(player.id);
+        this.untrack.get(player.id)?.();
+        this.untrack.delete(player.id);
     }
 
     removeWhere(func: (player: T) => boolean, reason = "predicate"): T[] {
@@ -128,7 +187,11 @@ export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
         if (removed.length === 0) return removed;
 
         this.players = retained;
-        this.rebuildIndex();
+        for (const player of removed) {
+            this.playersById.delete(player.id);
+            this.untrack.get(player.id)?.();
+            this.untrack.delete(player.id);
+        }
         for (const player of removed) {
             this.changed.publish({ type: "removed", player, reason });
         }
@@ -158,7 +221,7 @@ export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
     /** 对所有有效玩家执行操作。 */
     forEach(func: (player: ValidGamePlayer<T>) => void) {
         try {
-            for (const player of this.players) {
+            for (const player of this.players.slice()) {
                 if (player.isValid) func(player as ValidGamePlayer<T>);
             }
         } catch (err) {
@@ -221,6 +284,8 @@ export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
         const previous = this.players;
         this.players = [];
         this.playersById.clear();
+        for (const unsubscribe of this.untrack.values()) unsubscribe();
+        this.untrack.clear();
 
         for (const player of previous) {
             this.changed.publish({
@@ -255,13 +320,4 @@ export class PlayerGroup<T extends GamePlayer = GamePlayer, TData = undefined> {
         return this.players.findIndex(predicate);
     }
 
-    private rebuildIndex() {
-        this.playersById.clear();
-        // 保留旧 getById 的“首个同 ID 玩家优先”语义。
-        for (const player of this.players) {
-            if (!this.playersById.has(player.id)) {
-                this.playersById.set(player.id, player);
-            }
-        }
-    }
 }

@@ -61,8 +61,11 @@ export function registerServerGameCommands(
             };
         }
 
+        const stillUnassigned = games.participation.guardExit(player.id);
         games.leavePlayerFromAll(player.id);
-        system.run(() => options.hub?.(player));
+        system.run(() => {
+            if (stillUnassigned() && player.isValid) options.hub?.(player);
+        });
         return { message: "", status: CustomCommandStatus.Success };
     };
 

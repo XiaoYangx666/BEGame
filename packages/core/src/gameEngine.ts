@@ -45,6 +45,8 @@ export interface GameEngineOwner {
     readonly participation: ParticipationManager;
     readonly trace: TraceRuntime;
     stopGameByKey(key: string, reason?: string): void;
+    /** @internal Cover a derived field initializer/constructor throwing after super(). */
+    _trackConstruction?(key: string, rollback: () => void): void;
 }
 
 export abstract class GameEngine<
@@ -108,6 +110,7 @@ export abstract class GameEngine<
             this.participation,
             this.traceSession
         );
+        owner._trackConstruction?.(key, () => this._onDispose());
 
         try {
             this.context = this.buildContext(config ?? ({} as O));

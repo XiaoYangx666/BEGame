@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { GameContext, GameEngine, GamePlayer } from "../packages/core/dist/main.js";
+import { ExclusivePlayerGroupSet, GameContext, GameEngine, GamePlayer } from "../packages/core/dist/main.js";
 import { registerServerGameCommands } from "../packages/core/dist/server/gameCommand.js";
 import { GameManager } from "../packages/core/dist/system/gameManager.js";
 import { BEGameTestEngine } from "../packages/test/dist/index.js";
@@ -115,6 +115,99 @@ test("hub still teleports a player who remains unassigned", async () => {
     leaveViaHub();
     await env.advanceTicks(1);
     expect(player.location).toEqual(hub);
+});
+
+test("independent exit actions can run once and a replacement supersedes only its own action", () => {
+    join(a);
+    const old = manager.participation.guardExit(player.id);
+    const movement = manager.participation.guardExit(player.id, "movement");
+    const current = manager.participation.guardExit(player.id);
+    manager.leavePlayerFromAll(player.id);
+    expect([old(), movement(), current(), movement(), current()]).toEqual([false, true, true, false, false]);
+});
+
+test("hub is obsolete even if the intervening game has also released the player", async () => {
+    leaveViaHub();
+    join(b);
+    b.playerManager.leave(player.id);
+    player.teleport(arena);
+    await env.advanceTicks(1);
+    expect(player.location).toEqual(arena);
+});
+
+test("rejoining does not revive a previous session, visitor or team assignment", async () => {
+    const visitor = b.playerManager.view(player);
+    const old = join(a);
+    const team = a.groupBuilder.fromPlayers([player]);
+    const events = [];
+    team.changed.subscribe(e => events.push(e.type));
+    expect(join(a)).toBe(old);
+    a.playerManager.leave(player.id);
+    expect(team.size).toBe(0);
+    expect(visitor.isActive).toBe(false);
+    expect(b.playerManager.view(player)).not.toBe(visitor);
+    const current = join(a);
+    expect(current.session).not.toBe(old.session);
+    expect(old.session.isActive).toBe(false);
+    expect(() => team.add(old)).toThrow();
+    team.add(current);
+    team.delete(old);
+    await env.advanceTicks(1);
+    expect(team.getById(player.id)).toBe(current);
+    expect(events).toEqual(["added"]);
+});
+
+test("an interrupted batch releases only new sessions and preserves same-key replacements", () => {
+    const first = join(a);
+    const q = env.connectPlayer("q"), r = env.connectPlayer("r");
+    let replacement;
+    const sub = a.participation.changed.subscribe(e => {
+        if (e.type !== "joined" || e.playerId !== q.id) return;
+        sub.unsubscribe();
+        expect(a.playerManager.getById(r.id)?.isActive).toBe(true);
+        a.playerManager.leave(q.id);
+        replacement = a.playerManager.join(q).player;
+    });
+    expect(a.playerManager.joinAll([player, q, r]).allowed).toBe(false);
+    expect(a.playerManager.get(player)).toBe(first);
+    expect(a.playerManager.get(q)).toBe(replacement);
+    expect(replacement.isActive).toBe(true);
+    expect(manager.participation.has(r.id)).toBe(false);
+});
+
+test("throwing wrapper constructors cannot leave partial admissions", () => {
+    class Fragile extends GamePlayer {
+        constructor(p) {
+            super(p);
+            if (p.id === "q") throw Error("bad wrapper");
+        }
+    }
+    class FragileRoom extends GameEngine {
+        static gameType = "fragile";
+        constructor(owner, key) { super(Fragile, owner, key); }
+        buildContext() { return new GameContext(); }
+        onStart() {}
+    }
+    const room = manager.startGame(FragileRoom);
+    expect(() => room.playerManager.joinAll([player, env.connectPlayer("q")])).toThrow("bad wrapper");
+    expect(room.playerManager.size).toBe(0);
+    expect(manager.participation.membershipCount).toBe(0);
+    join(a);
+});
+
+test("team changes are exclusive during notifications and reject overlapping initial teams", () => {
+    const member = join(a);
+    const red = a.groupBuilder.fromPlayers([player]);
+    const blue = a.groupBuilder.fromPlayers([player]);
+    expect(() => new ExclusivePlayerGroupSet([red, blue])).toThrow(/Duplicate team/);
+    blue.clear();
+    const teams = new ExclusivePlayerGroupSet([red, blue]);
+    const seen = [];
+    teams.changed.subscribe(() => seen.push([red.size, blue.size]));
+    blue.add(member);
+    expect(seen).toEqual([[0, 1], [0, 1]]);
+    teams.assign(member, red);
+    expect(teams.findGroupById(player.id)).toBe(red);
 });
 
 test("hub must not teleport a player out of B after a same-tick transfer", async () => {
