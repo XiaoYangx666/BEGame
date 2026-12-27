@@ -481,6 +481,31 @@ test("a failing bound group does not skip the remaining cleanup or the leave cal
     }
 });
 
+test("constructor rollback and disposal both release game-owned subscriptions", () => {
+    const env = new BEGameTestEngine();
+    env.reset();
+    class OwnedGame extends TraceGame {
+        static gameType = "test-owned-subscription";
+        buildContext(config) {
+            this.trackSubscription(config.sub);
+            if (config.fail) throw new Error("context failed");
+            return super.buildContext(config);
+        }
+    }
+    try {
+        const sub = { unsubscribe: vi.fn() };
+        expect(() => env.startGame(OwnedGame, { sub, fail: true })).toThrow(/context failed/);
+        expect(sub.unsubscribe).toHaveBeenCalledTimes(1);
+        const game = env.startGame(OwnedGame, { sub });
+        env.manager.disposeAll();
+        expect(sub.unsubscribe).toHaveBeenCalledTimes(2);
+        game.trackSubscription(sub);
+        expect(sub.unsubscribe).toHaveBeenCalledTimes(3);
+    } finally {
+        env.reset();
+    }
+});
+
 test("game-owned cleanup only touches explicitly bound groups", async () => {
     const env = new BEGameTestEngine();
     env.reset();

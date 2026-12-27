@@ -64,7 +64,6 @@ export abstract class GameEngine<
     public readonly trace: TraceScope;
     public readonly key: string;
     private _lifecycle: GameLifecycleState = "created";
-    private membershipSubscription?: Subscription;
     private readonly managedSubscriptions = new Set<Subscription>();
     private readonly participantGroups = new Set<PlayerGroup<P> | PlayerGroupSet<P>>();
     private readonly pendingParticipantLeaves = new Map<string, ParticipationChange>();
@@ -116,7 +115,7 @@ export abstract class GameEngine<
             // buildContext 在派生类构造期间执行，GameManager 尚未拿到实例，
             // 因此这里必须自行回滚期间创建的 wrapper / participation。
             try {
-                this.playerManager.dispose();
+                this._onDispose();
             } catch (cleanupError) {
                 throw new AggregateError(
                     [buildError, cleanupError],
@@ -131,6 +130,10 @@ export abstract class GameEngine<
 
     /** Keep a game-level subscription alive across states and release it on any dispose path. */
     protected trackSubscription(subscription: Subscription): Subscription {
+        if (this._lifecycle === "stopping" || this._lifecycle === "disposed") {
+            subscription.unsubscribe();
+            return subscription;
+        }
         this.managedSubscriptions.add(subscription);
         return subscription;
     }
@@ -157,8 +160,12 @@ export abstract class GameEngine<
         system.run(() => {
             const latest = this.pendingParticipantLeaves.get(event.playerId);
             this.pendingParticipantLeaves.delete(event.playerId);
-            if (!latest || !this.isActive || this.participation.has(event.playerId)) return;
+            const superseded = () => !this.isActive || this.participation.has(event.playerId)
+                || this.pendingParticipantLeaves.has(event.playerId);
+            if (!latest || superseded()) return;
             for (const group of this.participantGroups) {
+                // A group.changed listener can synchronously stop the game or rejoin.
+                if (superseded()) return;
                 // One failing group must not leave the remaining bound groups dirty.
                 try {
                     if (group instanceof PlayerGroupSet) {
@@ -172,6 +179,7 @@ export abstract class GameEngine<
                     this.logger.error("Participant group cleanup failed", error);
                 }
             }
+            if (superseded()) return;
             try {
                 this.onParticipantLeft(latest);
             } catch (error) {
@@ -455,9 +463,9 @@ export abstract class GameEngine<
             );
         }
         this._lifecycle = "starting";
-        this.membershipSubscription = this.participation.changed.subscribe((event) =>
+        this.trackSubscription(this.participation.changed.subscribe((event) =>
             this.queueParticipantLeave(event)
-        );
+        ));
         this.onStart();
         if (this._lifecycle === "starting") {
             this._lifecycle = "running";
@@ -479,8 +487,7 @@ export abstract class GameEngine<
         if (this._lifecycle !== "stopping") this._lifecycle = "stopping";
 
         const errors: unknown[] = [];
-        this.membershipSubscription?.unsubscribe();
-        this.membershipSubscription = undefined;
+        this.participantGroups.clear();
         // Queued cleanups belong to the live instance. Disposal drops the bound
         // groups with the Game anyway, so they must not run after this point.
         this.pendingParticipantLeaves.clear();
