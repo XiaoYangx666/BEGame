@@ -10,23 +10,47 @@ const decodeTable = (() => {
     return table;
 })();
 
+/**
+ * Two-character encodings for every 12-bit value.
+ *
+ * Appending four characters per input triplet made the encoder quadratic on
+ * engines with immutable strings (Bedrock/QuickJS): a 20 KB trace chunk spent
+ * ~60 ms in this function. Building one table entry per 12 bits halves the
+ * appends, and `join` copies once instead of once per character, so the cost is
+ * linear on every engine. Built lazily to keep module evaluation cheap.
+ */
+let encodeTable: string[] | undefined;
+function getEncodeTable(): string[] {
+    if (encodeTable !== undefined) return encodeTable;
+    const table = new Array<string>(4096);
+    for (let i = 0; i < 4096; i++) {
+        table[i] = BASE64_ALPHABET[(i >>> 6) & 63] + BASE64_ALPHABET[i & 63];
+    }
+    encodeTable = table;
+    return table;
+}
+
 /** Bedrock-safe Base64 encoder. Does not depend on Node Buffer or browser APIs. */
 export function encodeBase64(bytes: Uint8Array): string {
-    let result = "";
-    for (let i = 0; i < bytes.length; i += 3) {
-        const a = bytes[i];
-        const hasB = i + 1 < bytes.length;
-        const hasC = i + 2 < bytes.length;
-        const b = hasB ? bytes[i + 1] : 0;
-        const c = hasC ? bytes[i + 2] : 0;
-        const value = (a << 16) | (b << 8) | c;
+    const table = getEncodeTable();
+    const parts: string[] = [];
+    const full = bytes.length - (bytes.length % 3);
 
-        result += BASE64_ALPHABET[(value >>> 18) & 63];
-        result += BASE64_ALPHABET[(value >>> 12) & 63];
-        result += hasB ? BASE64_ALPHABET[(value >>> 6) & 63] : BASE64_PAD;
-        result += hasC ? BASE64_ALPHABET[value & 63] : BASE64_PAD;
+    for (let i = 0; i < full; i += 3) {
+        const value = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+        parts.push(table[value >>> 12], table[value & 4095]);
     }
-    return result;
+
+    const rest = bytes.length - full;
+    if (rest === 1) {
+        const value = bytes[full] << 16;
+        parts.push(table[value >>> 12], BASE64_PAD + BASE64_PAD);
+    } else if (rest === 2) {
+        const value = (bytes[full] << 16) | (bytes[full + 1] << 8);
+        parts.push(table[value >>> 12], BASE64_ALPHABET[(value >>> 6) & 63] + BASE64_PAD);
+    }
+
+    return parts.join("");
 }
 
 /** Strict Base64 decoder shared by runtime storage and offline trace tooling. */
