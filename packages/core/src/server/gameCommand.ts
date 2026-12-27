@@ -106,13 +106,16 @@ function handleGameCommand(
             if (!name) return undefined;
             {
                 const key = `${name}:${tag ?? 0}`;
-                if (!games.getGameByKey(key)) {
+                const target = games.getGameByKey(key);
+                if (!target) {
                     return {
                         message: "游戏不存在",
                         status: CustomCommandStatus.Failure,
                     };
                 }
-                system.run(() => games.stopGameByKey(key));
+                system.run(() => {
+                    if (games.getGameByKey(key) === target) target.stopGame("command-stop");
+                });
                 return {
                     message: `已停止游戏: ${key}`,
                     status: CustomCommandStatus.Success,

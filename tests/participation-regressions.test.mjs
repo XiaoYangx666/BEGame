@@ -79,6 +79,21 @@ for (const method of ["join", "joinAll"]) {
 const hub = { x: 444, y: 5, z: 444 };
 const arena = { x: 2519, y: 83, z: 2411 };
 
+test("a queued stop command cannot stop a replacement with the same key", async () => {
+    let command;
+    registerServerGameCommands({
+        registerEnum() {},
+        registerCommand(def, handler) { if (def.name === "game:game") command = handler; },
+    }, manager);
+    command({}, "stop", Room.gameType, "A");
+    a.stopGame();
+    const next = manager.startGame(Room, {}, "A");
+    const current = join(next);
+    await env.advanceTicks(1);
+    expect(manager.getGameByKey(next.key)).toBe(next);
+    expect(current.isValid).toBe(true);
+});
+
 test("a constructor throwing after buildContext must release its player", () => {
     class BrokenRoom extends Room {
         static gameType = "broken-probe";
