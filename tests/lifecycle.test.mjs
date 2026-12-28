@@ -89,7 +89,6 @@ class DisconnectRootState extends GameState {
         this.addComponent(DisconnectTimeoutComponent, {
             timeout: new Duration(this.context.timeoutTicks),
             releaseOnTimeout: true,
-            stopGameWhenEmpty: this.context.stopGameWhenEmpty,
             onOffline: (id) => this.context.trace.push(`offline:${id}`),
             onOnline: (id) => this.context.trace.push(`online:${id}`),
             onTimeout: (id) => {
@@ -97,6 +96,7 @@ class DisconnectRootState extends GameState {
                 if (this.context.throwOnTimeout) throw new Error("intentional-timeout-callback-failure");
             },
         });
+        if (this.context.stopGameWhenEmpty) this.addComponent(AutoStopComponent);
     }
     onExit() { this.context.trace.push("disconnect-root:exit"); }
 }
@@ -221,6 +221,8 @@ test("disconnect grace period can reconnect before timeout or leave after timeou
     await env.advanceTicks(5);
     expect(trace).toContain("timeout:alice");
     expect(game.participation.has("alice")).toBe(false);
+    // AutoStop checks the now-empty room on the following tick.
+    await env.advanceTicks(1);
     expect(env.getGame(DisconnectGame)).toBeUndefined();
     expect(game.lifecycle).toBe("disposed");
     env.reset();
@@ -605,6 +607,7 @@ test("disconnect guard observes participants restored offline after component at
     expect(game.participation.has("alice")).toBe(true);
     await env.advanceTicks(2);
     expect(trace).toContain("timeout:alice");
+    await env.advanceTicks(1);
     expect(game.lifecycle).toBe("disposed");
     env.reset();
 });
@@ -667,6 +670,10 @@ test("zero-tick timeout of an offline initial member does not stop inside compon
     const game = env.startGame(OfflineAtStartDisconnectGame, {
         trace: [], timeoutTicks: 0, stopGameWhenEmpty: true,
     });
+    expect(game.lifecycle).toBe("running");
+    await env.advanceTicks(1);
+    expect(game.participation.size).toBe(0);
+    // Timeout only releases participation; AutoStop reclaims on the next tick.
     expect(game.lifecycle).toBe("running");
     await env.advanceTicks(1);
     expect(game.lifecycle).toBe("disposed");

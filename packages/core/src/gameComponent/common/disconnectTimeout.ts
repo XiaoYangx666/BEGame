@@ -16,8 +16,6 @@ export interface DisconnectTimeoutOptions<P extends GamePlayer = GamePlayer> {
      * 建议调用方显式设置，未设置时默认 false，避免超时回调隐式改变参与关系。
      */
     releaseOnTimeout?: boolean;
-    /** @deprecated 使用 releaseOnTimeout。仅为旧代码兼容保留。 */
-    shouldRelease?: boolean;
     /**
      * 可选：仅监控该 PlayerGroupSet 中的 participant。
      * 与 participantFilter 同时提供时，两者都必须匹配。
@@ -28,12 +26,6 @@ export interface DisconnectTimeoutOptions<P extends GamePlayer = GamePlayer> {
      * 回调会在掉线、上线和超时处理时重新求值。
      */
     participantFilter?: (playerId: string, player: P | undefined) => boolean;
-    /**
-     * @deprecated 请改用独立 AutoStopComponent 监听真实 membership 变化。
-     * 仅为旧代码兼容保留：此选项现在也会在主动 leave 后检查空房。
-     * release 后若当前监控 scope 已没有 participant，是否自动 stopGame，默认 false。
-     */
-    stopGameWhenEmpty?: boolean;
     /**玩家掉线并开始计时时触发。*/
     onOffline?: (playerId: string, player: P | undefined) => void;
     /**玩家在超时前重新上线时触发。*/
@@ -49,9 +41,10 @@ export interface DisconnectTimeoutOptions<P extends GamePlayer = GamePlayer> {
  * 也可通过 groupSet / participantFilter 缩小到某个逻辑玩家集合：
  * - offline -> 开始独立倒计时；
  * - online -> 取消倒计时并恢复/创建 GamePlayer wrapper；
- * - timeout -> 可选 leave()，并可在监控 scope 为空后 stopGame()。
+ * - timeout -> 可选 leave()；
  *
- * State 退出时所有倒计时会随 RunnerManager 一并取消。
+ * State 退出时所有倒计时会随 RunnerManager 一并取消。空房回收交给独立的
+ * AutoStopComponent，不再由此组件隐式停局。
  */
 export class DisconnectTimeoutComponent<
     P extends GamePlayer = GamePlayer,
@@ -61,14 +54,10 @@ export class DisconnectTimeoutComponent<
 
     protected override onAttach(): void {
         // Online /game:hub and /game:l release membership without a connection event.
-        // Defer the stop check so leave() callers can finish their own state transition.
         this.subscribe(this.state.participation.changed, (event) => {
             const { playerId } = event;
             if (event.type === "left") {
                 this.cancelTimeout(playerId, "participation-released");
-                if (this.options?.stopGameWhenEmpty) {
-                    this.runner.runDelay(() => this.stopIfScopedEmpty(), 1);
-                }
                 return;
             }
 
@@ -210,23 +199,10 @@ export class DisconnectTimeoutComponent<
             this.options?.onTimeout?.(playerId, gamePlayer);
         } finally {
             if (this.state.isGameActive) {
-                const releaseOnTimeout =
-                    this.options?.releaseOnTimeout ??
-                    this.options?.shouldRelease ??
-                    false;
-                if (releaseOnTimeout && session?.isActive) {
+                if (this.options?.releaseOnTimeout && session?.isActive) {
                     this.state.playerManager.leave(playerId, "disconnect-timeout");
                 }
-                this.stopIfScopedEmpty();
             }
-        }
-    }
-
-    private stopIfScopedEmpty(): void {
-        if (!this.isAttached || !this.options?.stopGameWhenEmpty) return;
-        // Re-evaluate at execution time: another player may have joined this tick.
-        if (this.getScopedParticipantIds().length === 0) {
-            this.state.stopGame("participants-empty");
         }
     }
 

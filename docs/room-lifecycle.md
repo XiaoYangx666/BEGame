@@ -30,7 +30,7 @@ this.addComponent(DisconnectTimeoutComponent, {
 this.addComponent(AutoStopComponent);
 ```
 
-`DisconnectTimeoutComponent` 对每个掉线玩家独立计时，重连取消超时；它不会把网络掉线直接等同于主动退房。对普通小游戏，超时释放 Participation 后，`AutoStopComponent` 自动处理最后成员离开；在线执行 `playerManager.leave()` 同样能够触发空房回收。已有的 `stopGameWhenEmpty` 仅为兼容保留，新代码不要再使用。
+`DisconnectTimeoutComponent` 对每个掉线玩家独立计时，重连取消超时；它不会把网络掉线直接等同于主动退房，也不负责停局。对普通小游戏，超时通过 `releaseOnTimeout` 释放 Participation 后，由独立的 `AutoStopComponent` 自动处理最后成员离开；在线执行 `playerManager.leave()` 同样能够触发空房回收。
 
 ## 检查节奏与 canStop
 
