@@ -1,4 +1,5 @@
 export * from "./gamePlayer";
+export type { InputLock, PlayerInput } from "./playerInput";
 export * from "./groupBuilder";
 export { PlayerGroupSet, ExclusivePlayerGroupSet } from "./groupSet";
 export { PlayerGroup } from "./playerGroup";

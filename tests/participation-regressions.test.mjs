@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { InputPermissionCategory as Category } from "@minecraft/server";
 import { ExclusivePlayerGroupSet, GameContext, GameEngine, GamePlayer, PlayerGroup } from "../packages/core/dist/main.js";
 import { registerServerGameCommands } from "../packages/core/dist/server/gameCommand.js";
 import { GameManager } from "../packages/core/dist/system/gameManager.js";
@@ -260,4 +261,109 @@ test("a nested rejoin and leave invalidates pending left notifications across th
     a.participation.changed.subscribe(e => seen.push(e.reason ?? e.type));
     a.participation.clear("first");
     expect(seen).toEqual(["joined", "second", "joined", "second"]);
+});
+
+const enabled = category => player.inputPermissions.isPermissionCategoryEnabled(category);
+
+test("movement and camera are independent, reference counted and released on silent disposal", async () => {
+    const input = join(a).input;
+    const first = input.lockMovement(), second = input.lockMovement();
+    input.lockCamera();
+    await env.advanceTicks(1);
+    first.release();
+    first.release();
+    await env.advanceTicks(1);
+    expect(enabled(Category.Movement)).toBe(false);
+    second.release();
+    await env.advanceTicks(1);
+    expect(enabled(Category.Movement)).toBe(true);
+    expect(enabled(Category.Camera)).toBe(false);
+    manager.disposeAll();
+    expect(() => input.lockMovement()).toThrow();
+    await env.advanceTicks(1);
+    expect(enabled(Category.Camera)).toBe(true);
+    expect(player.getTags()).toEqual([]);
+});
+
+test("a stale release cannot undo a new room's lock or camera preset", async () => {
+    const input = join(a).input;
+    const old = input.lockMovement();
+    const clear = vi.spyOn(player.camera, "clear");
+    const set = vi.spyOn(player.camera, "setCamera");
+    input.setCamera("first");
+    await env.advanceTicks(1);
+    expect(set).toHaveBeenCalledWith("first");
+    a.playerManager.leave(player.id);
+    const current = join(b).input;
+    current.lockMovement();
+    current.setCamera("second");
+    old.release();
+    input.clearCamera();
+    await env.advanceTicks(1);
+    expect(set).toHaveBeenLastCalledWith("second");
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(clear).not.toHaveBeenCalled();
+    expect(enabled(Category.Movement)).toBe(false);
+    b.stopGame();
+    await env.advanceTicks(1);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(enabled(Category.Movement)).toBe(true);
+});
+
+test("reconnect reapplies live locks and recovers orphaned tags but preserves external permissions", async () => {
+    const input = join(a).input;
+    player.inputPermissions.setPermissionCategory(Category.Camera, false);
+    input.lockMovement();
+    input.lockCamera();
+    await env.advanceTicks(1);
+    env.disconnectPlayer(player.id);
+    player.inputPermissions.setPermissionCategory(Category.Movement, true);
+    env.connectPlayer(player.id);
+    await env.advanceTicks(1);
+    expect(enabled(Category.Movement)).toBe(false);
+    env.disconnectPlayer(player.id);
+    a.playerManager.leave(player.id, "disconnect-timeout");
+    await env.advanceTicks(1);
+    env.connectPlayer(player.id);
+    await env.advanceTicks(1);
+    expect(enabled(Category.Movement)).toBe(true);
+    expect(enabled(Category.Camera)).toBe(false);
+    expect(player.getTags()).toEqual([]);
+});
+
+test("failed construction rolls back pending controls before the first write", async () => {
+    class Broken extends Room {
+        buildContext() {
+            const input = this.playerManager.join(player).player.input;
+            input.lockCamera();
+            input.lockMovement();
+            input.setCamera("bad");
+            throw Error("broken");
+        }
+    }
+    const writes = vi.spyOn(player.inputPermissions, "setPermissionCategory");
+    const set = vi.spyOn(player.camera, "setCamera");
+    expect(() => manager.startGame(Broken, {}, "broken")).toThrow("broken");
+    await env.advanceTicks(1);
+    expect(writes).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+    expect(player.getTags()).toEqual([]);
+});
+
+test("script reload recovers an online player's camera and permissions without another spawn", async () => {
+    const room = env.manager.startGame(Room, {}, "reload");
+    const input = join(room).input;
+    const clear = vi.spyOn(player.camera, "clear");
+    input.lockCamera();
+    input.lockMovement();
+    input.setCamera("minecraft:free");
+    await env.advanceTicks(1);
+    expect(enabled(Category.Camera)).toBe(false);
+    expect(enabled(Category.Movement)).toBe(false);
+    await env.reload({ snapshot: () => null, restore: () => {} });
+    await env.advanceTicks(1);
+    expect(enabled(Category.Camera)).toBe(true);
+    expect(enabled(Category.Movement)).toBe(true);
+    expect(clear).toHaveBeenCalledOnce();
+    expect(player.getTags()).toEqual([]);
 });

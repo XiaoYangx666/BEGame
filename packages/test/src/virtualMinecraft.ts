@@ -269,6 +269,14 @@ export class Player {
         setTitle: (_title: any, _options?: any) => undefined,
         setActionBar: (_text: any) => undefined,
     };
+    private readonly disabledInputs = new Set<number>();
+    readonly inputPermissions = {
+        isPermissionCategoryEnabled: (category: number) => !this.disabledInputs.has(category),
+        setPermissionCategory: (category: number, enabled: boolean) => {
+            if (enabled) this.disabledInputs.delete(category);
+            else this.disabledInputs.add(category);
+        },
+    };
     readonly camera = {
         clear: () => undefined,
         fadeIn: (_options?: any) => undefined,
@@ -1008,8 +1016,8 @@ export const CustomCommandParamType = {
 } as const;
 export const CustomCommandStatus = { Success: 0, Failure: 1 } as const;
 export const EntityDamageCause = {} as const;
-export const EasingType = {} as const;
-export const InputPermissionCategory = {} as const;
+export const EasingType = { InQuad: "InQuad", InCubic: "InCubic" } as const;
+export const InputPermissionCategory = { Camera: 1, Movement: 2 } as const;
 export const PlayerPermissionLevel = {} as const;
 export const MinecraftDimensionTypes = {
     Overworld: "minecraft:overworld",

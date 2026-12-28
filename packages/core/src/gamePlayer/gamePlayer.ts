@@ -7,6 +7,7 @@ import {
     TitleDisplayOptions,
 } from "@minecraft/server";
 import type { ParticipationSession } from "../participation/participationManager";
+import { PlayerInput } from "./playerInput";
 
 /**游戏玩家基类 */
 export class GamePlayer {
@@ -14,6 +15,12 @@ export class GamePlayer {
     private _session?: ParticipationSession;
     private observerAllowed?: () => boolean;
     private claimedBy?: (session: ParticipationSession) => boolean;
+    private controls?: PlayerInput;
+
+    get input(): PlayerInput {
+        if (!this._session) throw new Error("Input controls require a participant");
+        return this.controls ??= new PlayerInput(this._session);
+    }
     public readonly id: string;
     public readonly name: string;
 

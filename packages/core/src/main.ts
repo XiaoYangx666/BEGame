@@ -4,6 +4,7 @@ import { gameEvents } from "./gameEvent/gameEvent";
 import { ParticipationPolicy } from "./participation/participationManager";
 import { GameManager } from "./system/gameManager";
 import { gameServer } from "./system/server";
+import { startInputRecovery } from "./gamePlayer/playerInput";
 import type { TraceRuntime } from "./trace/contract";
 import { Logger } from "./utils/logger";
 import type { TraceStoreOptions } from "@begame/trace-spec";
@@ -86,6 +87,7 @@ export const Game = {
 
 /** 初始化 BEGame Core；不会注册服务器命令或玩家轮询。 */
 export function initBEGame(options: BEGameInitOptions = {}) {
+    startInputRecovery();
     const { participationPolicy, traceStore, trace, ...config } = options;
     BEGameConfig.update(config);
     if (participationPolicy) {
