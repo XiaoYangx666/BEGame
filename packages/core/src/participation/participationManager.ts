@@ -40,7 +40,9 @@ export class ParticipationManager {
     private readonly gameMembers = new Map<string, Map<string, Session>>();
     private readonly changeSubscribers = new Map<string, Set<Observer>>();
     private readonly pendingExits = new Map<string, Map<string, object>>();
-    private readonly observations = new Map<string, Set<() => void>>();
+    private readonly observations = new Map<string, Set<(session?: ParticipationSession) => void>>();
+    // Only live during synchronous dispatch, including nested leave/join/leave.
+    private readonly departing = new Map<string, Map<string, Session>>();
     private preparing = false;
 
     constructor(private policy: ParticipationPolicy = new ExclusiveParticipationPolicy()) {}
@@ -50,16 +52,18 @@ export class ParticipationManager {
     }
 
     /** @internal A lobby view expires permanently on the next admission. */
-    observe(playerId: string): { current: () => boolean; dispose: () => void } {
+    observe(playerId: string) {
         let active = !this.has(playerId);
-        const expire = () => { active = false; };
-        const leases = this.observations.get(playerId) ?? new Set<() => void>();
+        let successor: ParticipationSession | undefined;
+        const expire = (session?: ParticipationSession) => { active = false; successor = session; };
+        const leases = this.observations.get(playerId) ?? new Set<typeof expire>();
         if (active) {
             leases.add(expire);
             this.observations.set(playerId, leases);
         }
         return {
             current: () => active,
+            claimedBy: (session: ParticipationSession) => successor === session,
             dispose: () => {
                 if (!active) return;
                 expire();
@@ -107,7 +111,7 @@ export class ParticipationManager {
         const event: ParticipationChange = { playerId, gameKey, session, type, ...(reason && { reason }) };
         for (const callback of [...(this.changeSubscribers.get(gameKey) ?? [])]) {
             // A preceding listener may have synchronously replaced this admission.
-            if (type === "joined" ? !session.isActive : this.has(playerId, gameKey)) break;
+            if (type === "joined" ? !session.isActive : this.departing.get(gameKey)?.get(playerId) !== session) break;
             try {
                 callback(event);
             } catch (error) {
@@ -170,7 +174,8 @@ export class ParticipationManager {
                 this.memberships.set(playerId, games);
                 this.gameMembers.set(gameKey, players);
                 this.pendingExits.delete(playerId);
-                this.observations.get(playerId)?.forEach(expire => expire());
+                this.departing.get(gameKey)?.delete(playerId);
+                this.observations.get(playerId)?.forEach(expire => expire(session));
                 this.observations.delete(playerId);
             }
         } finally {
@@ -196,9 +201,22 @@ export class ParticipationManager {
             if (!games.size) this.memberships.delete(playerId);
             if (!players.size) this.gameMembers.delete(gameKey);
         }
+        if (!silent) {
+            for (const session of removed) {
+                const pending = this.departing.get(session.gameKey) ?? new Map<string, Session>();
+                pending.set(session.playerId, session);
+                this.departing.set(session.gameKey, pending);
+            }
+        }
         for (const session of removed) closeSession(session, silent);
         if (!silent) {
-            for (const session of removed) this.emitChange(session, "left", reason);
+            for (const session of removed) {
+                const pending = this.departing.get(session.gameKey);
+                if (!pending) continue;
+                this.emitChange(session, "left", reason);
+                pending.delete(session.playerId);
+                if (!pending.size) this.departing.delete(session.gameKey);
+            }
         }
     }
 

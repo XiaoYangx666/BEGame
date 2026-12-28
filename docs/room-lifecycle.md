@@ -15,6 +15,8 @@ BEGame 把这两件事拆成两个可组合的组件，都不包含具体游戏�
 
 普通 `PlayerGroupSet` 支持交叉名单。互斥阵营使用 `new ExclusivePlayerGroupSet([red, blue])`，初始重复分队会抛错。`teams.assign(member, blue)` 和 `blue.add(member)` 都会先完成换队，再通知观察者。
 
+`fromGroup()` 转换正式名单快照时只接受原会话。大厅 `view()` 只可转换为使它失效的第一次入场，退房重进后不能再用旧名单选人。若 `left` 监听器同步触发同房重进，后续监听器不会再收到旧的退出通知，即使新会话也已结束。
+
 ## 基本配置
 
 组件挂在游戏的常驻根 State 上，而不是随回合替换的子 State：

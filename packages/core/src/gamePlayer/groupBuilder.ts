@@ -49,6 +49,8 @@ export class PlayerGroupBuilder<T extends GamePlayer = GamePlayer> {
             this.playerManager.playerConstructor,
             group.getAll().flatMap(member => {
                 // A daemon visitor becomes inactive as soon as the match claims it.
+                const session = this.playerManager.sessionFor(member.id);
+                if (session ? !member._matchesSession(session) : member.session) return [];
                 const current = this.playerManager.getById(member.id);
                 if (current?.isValid) return [current];
                 return member.player ? [this.requirePlayer(member.player)] : [];

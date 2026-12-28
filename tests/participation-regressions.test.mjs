@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { ExclusivePlayerGroupSet, GameContext, GameEngine, GamePlayer } from "../packages/core/dist/main.js";
+import { ExclusivePlayerGroupSet, GameContext, GameEngine, GamePlayer, PlayerGroup } from "../packages/core/dist/main.js";
 import { registerServerGameCommands } from "../packages/core/dist/server/gameCommand.js";
 import { GameManager } from "../packages/core/dist/system/gameManager.js";
 import { BEGameTestEngine } from "../packages/test/dist/index.js";
@@ -231,4 +231,33 @@ test("hub must not teleport a player out of B after a same-tick transfer", async
     await env.advanceTicks(1);
     expect(b.participation.has(player.id)).toBe(true);
     expect(player.location).toEqual(arena);
+});
+
+test("old formal snapshots and consumed lobby views cannot select a replacement session", () => {
+    const lobby = new PlayerGroup(GamePlayer, [b.playerManager.view(player)]);
+    const first = join(a);
+    const team = a.groupBuilder.fromGroup(lobby);
+    expect(team.getById(player.id)).toBe(first);
+    const snapshot = team.clone();
+    a.playerManager.leave(player.id);
+    join(a);
+    expect(a.groupBuilder.fromGroup(snapshot).size).toBe(0);
+    expect(a.groupBuilder.fromGroup(lobby).size).toBe(0);
+});
+
+test("a nested rejoin and leave invalidates pending left notifications across the batch", () => {
+    join(a);
+    const q = env.connectPlayer("q");
+    a.playerManager.join(q);
+    const seen = [];
+    const sub = a.participation.changed.subscribe(() => {
+        sub.unsubscribe();
+        for (const p of [player, q]) {
+            a.playerManager.join(p);
+            a.playerManager.leave(p.id, "second");
+        }
+    });
+    a.participation.changed.subscribe(e => seen.push(e.reason ?? e.type));
+    a.participation.clear("first");
+    expect(seen).toEqual(["joined", "second", "joined", "second"]);
 });

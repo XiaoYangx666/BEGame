@@ -62,7 +62,7 @@ export class GamePlayerManager<T extends GamePlayer = GamePlayer> {
         if (!visitor?.isActive) {
             visitor = new this.playerConstructor(p);
             const lease = this.participation._observe(id);
-            visitor._bind(lease.current);
+            visitor._bind(lease.current, lease.claimedBy);
             this.releaseViews.set(id, lease.dispose);
             this.visitors.set(id, visitor);
         } else {
@@ -148,6 +148,8 @@ export class GamePlayerManager<T extends GamePlayer = GamePlayer> {
     getAll(): T[] { return [...this.cache.values()]; }
     getParticipantIds(): readonly string[] { return this.participation.getAll(); }
     hasParticipant(playerId: string): boolean { return this.participation.has(playerId); }
+    /** @internal */
+    sessionFor(playerId: string) { return this.participation.session(playerId); }
 
     leave(playerId: string, reason = "leave"): boolean {
         if (this.participation.isObserver) {

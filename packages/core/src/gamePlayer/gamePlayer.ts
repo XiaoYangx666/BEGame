@@ -13,6 +13,7 @@ export class GamePlayer {
     private _player: Player;
     private _session?: ParticipationSession;
     private observerAllowed?: () => boolean;
+    private claimedBy?: (session: ParticipationSession) => boolean;
     public readonly id: string;
     public readonly name: string;
 
@@ -40,13 +41,21 @@ export class GamePlayer {
     }
 
     /** @internal A wrapper belongs to exactly one admission or one observer scope. */
-    _bind(owner: ParticipationSession | (() => boolean)) {
+    _bind(owner: ParticipationSession | (() => boolean), claimedBy?: (session: ParticipationSession) => boolean) {
         if (this._session || this.observerAllowed) throw new Error("GamePlayer already bound");
-        if (typeof owner === "function") this.observerAllowed = owner;
+        if (typeof owner === "function") {
+            this.observerAllowed = owner;
+            this.claimedBy = claimedBy;
+        }
         else {
             if (owner.playerId !== this.id) throw new Error("GamePlayer id mismatch");
             this._session = owner;
         }
+    }
+
+    /** @internal Only the first admission may consume a lobby view. */
+    _matchesSession(session: ParticipationSession): boolean {
+        return this._session ? this._session === session : this.claimedBy?.(session) ?? true;
     }
 
     /** @internal 重连后保留队伍中的 wrapper 和游戏数据，替换失效的原生句柄。 */
