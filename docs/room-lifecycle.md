@@ -11,7 +11,7 @@ BEGame 把这两件事拆成两个可组合的组件，都不包含具体游戏�
 
 大厅使用 `playerManager.view(player)`，与正式参赛者分开缓存。正式入场后旧观察对象失效；退出比赛后需重新获取。`view` 只约束 wrapper 提供的方法，玩法直接持有的原生 `Player` 仍应自行检查归属。`/hub` 一类退场操作可在释放前调用 `manager.participation.guardExit(id)`，在下一个可写 tick 调用返回的单次检查函数；期间有任何新入场都会取消这次操作。
 
-用 `groupBuilder.emptyGroup()`、`fromPlayers()` 或 `fromGroup()` 建立正式名单。成员必须属于当前游戏，离场时同步从名单移除；`removed` 通知延至可写 tick，若已重新入组则跳过。手动 `new PlayerGroup()` 和 `clone()` 保留独立名单语义，适合候场和快照。旧的 `bindParticipantGroups()` 只用于兼容手建组，清理延迟一 tick。
+用 `groupBuilder.emptyGroup()`、`fromPlayers()` 或 `fromGroup()` 建立正式名单。成员必须属于当前游戏，离场时同步从名单移除；`removed` 通知延至可写 tick，若已重新入组则跳过。手动 `new PlayerGroup()` 和 `clone()` 保留独立名单语义，适合候场和快照，不会随参与结束自动清理。观察型/daemon 游戏的 `join()` 会返回 `observer-game` 拒绝；大厅选人使用 `view()`，区域选队组件也走该路径。
 
 普通 `PlayerGroupSet` 支持交叉名单。互斥阵营使用 `new ExclusivePlayerGroupSet([red, blue])`，初始重复分队会抛错。`teams.assign(member, blue)` 和 `blue.add(member)` 都会先完成换队，再通知观察者。
 

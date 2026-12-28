@@ -66,39 +66,16 @@ class ManagedMembershipGame extends TraceGame {
     static gameType = "test-managed-membership";
     onStart() {
         super.onStart();
-        const player = this.playerManager.get(this.context.initialPlayer);
-        const red = new PlayerGroup(TracePlayer, [player]);
-        const blue = new PlayerGroup(TracePlayer, [player]);
-        this.context.groups = [red, blue];
-        this.bindParticipantGroups(new PlayerGroupSet([red, blue]));
-    }
-    onParticipantLeft(event) {
-        this.context.trace.push(`left:${event.playerId}:${event.reason}`);
-    }
-}
-
-class ThrowingGroup extends PlayerGroup {
-    delete() { throw new Error("group-delete-failed"); }
-}
-
-class PartiallyFailingMembershipGame extends TraceGame {
-    static gameType = "test-failing-membership";
-    onStart() {
-        super.onStart();
-        const player = this.playerManager.get(this.context.initialPlayer);
+        const player = this.context.initialPlayer;
         this.context.groups = [
-            new ThrowingGroup(TracePlayer, [player]),
-            new PlayerGroup(TracePlayer, [player]),
+            this.groupBuilder.fromPlayers([player]),
+            this.groupBuilder.fromPlayers([player]),
         ];
-        this.bindParticipantGroups(...this.context.groups);
-    }
-    onParticipantLeft(event) {
-        this.context.trace.push(`left:${event.playerId}:${event.reason}`);
     }
 }
 
-class UnboundMembershipGame extends TraceGame {
-    static gameType = "test-unbound-membership";
+class IsolatedMembershipGame extends TraceGame {
+    static gameType = "test-isolated-membership";
     onStart() {
         super.onStart();
         const player = this.playerManager.get(this.context.initialPlayer);
@@ -442,7 +419,7 @@ test("AutoStop rejects incomplete or competing membership sources", () => {
     env.reset();
 });
 
-test("game-owned participant groups are cleaned after leave, without restricted-context mutation", async () => {
+test("managed participant groups detach synchronously and defer notifications", async () => {
     const env = new BEGameTestEngine();
     env.reset();
     try {
@@ -450,50 +427,34 @@ test("game-owned participant groups are cleaned after leave, without restricted-
         const trace = [];
         const game = env.startGame(ManagedMembershipGame, { trace, initialPlayer: alice });
         const [red, blue] = game.context.groups;
+        const events = [];
+        red.changed.subscribe(event => events.push(event.player.id));
 
-        // Logical participation becomes invalid immediately; observable group
-        // changes are deferred because subscribers may touch Minecraft APIs.
+        // Logical participation and managed membership become invalid immediately;
+        // observable group notifications wait for a writable tick.
         game.playerManager.leave("alice", "hub");
         expect(game.participation.has("alice")).toBe(false);
-        expect(red.size).toBe(1);
-        expect(blue.size).toBe(1);
-        await env.advanceTicks(1);
         expect(red.size).toBe(0);
         expect(blue.size).toBe(0);
-        expect(trace).toContain("left:alice:hub");
+        expect(events).toEqual([]);
+        await env.advanceTicks(1);
+        expect(events).toEqual(["alice"]);
 
-        game.playerManager.join(alice);
-        red.add(game.playerManager.get(alice));
+        const first = game.playerManager.join(alice).player;
+        red.add(first);
         game.playerManager.leave("alice", "hub");
-        game.playerManager.join(alice);
+        const replacement = game.playerManager.join(alice).player;
+        red.add(replacement);
         await env.advanceTicks(1);
         expect(red.size).toBe(1);
-        expect(trace.filter(x => x === "left:alice:hub")).toHaveLength(1);
+        expect(red.getById("alice")).toBe(replacement);
+        expect(events).toEqual(["alice", "alice", "alice"]);
 
         game.playerManager.leave("alice", "leave-all");
         env.manager.disposeAll();
         await env.advanceTicks(1);
-        expect(trace.filter(x => x === "left:alice:leave-all")).toHaveLength(0);
-    } finally {
-        env.reset();
-    }
-});
-
-test("a failing bound group does not skip the remaining cleanup or the leave callback", async () => {
-    const env = new BEGameTestEngine();
-    env.reset();
-    try {
-        const alice = env.connectPlayer("alice", "Alice");
-        const trace = [];
-        const game = env.startGame(PartiallyFailingMembershipGame, { trace, initialPlayer: alice });
-        const [broken, healthy] = game.context.groups;
-
-        game.playerManager.leave("alice", "hub");
-        await env.advanceTicks(1);
-
-        expect(broken.size).toBe(1);
-        expect(healthy.size).toBe(0);
-        expect(trace).toContain("left:alice:hub");
+        expect(red.size).toBe(0);
+        expect(events).toEqual(["alice", "alice", "alice"]);
     } finally {
         env.reset();
     }
@@ -524,20 +485,22 @@ test("constructor rollback and disposal both release game-owned subscriptions", 
     }
 });
 
-test("game-owned cleanup only touches explicitly bound groups", async () => {
+test("manually created PlayerGroup remains an independent list across leave", async () => {
     const env = new BEGameTestEngine();
     env.reset();
     try {
         const alice = env.connectPlayer("alice", "Alice");
         const trace = [];
-        const game = env.startGame(UnboundMembershipGame, { trace, initialPlayer: alice });
+        const game = env.startGame(IsolatedMembershipGame, { trace, initialPlayer: alice });
         const [group] = game.context.groups;
 
         game.playerManager.leave("alice", "hub");
         await env.advanceTicks(1);
 
-        // 战桥 / 跑酷等仍由自己的 leave 订阅处理；未显式绑定的组不能被公共层重复清理。
+        // Manual groups are explicit snapshots/candidate lists; only groupBuilder
+        // managed groups follow participation sessions automatically.
         expect(group.size).toBe(1);
+        expect(group.getById("alice").isValid).toBe(false);
     } finally {
         env.reset();
     }

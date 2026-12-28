@@ -13,9 +13,8 @@ export type ParticipationBatchDecision =
  * 游戏代码只需要关心“哪些 playerId 属于我”，无需反复传 gameKey，
  * 也无需持有 Minecraft Player。在线 GamePlayer 可以在之后按需创建。
  *
- * tracked=false 用于 daemon/观察型游戏：join()/joinAll() 为兼容旧调用会返回 allowed，
- * 但不会创建 membership；has()/getAll()/size 始终反映为空。daemon 若只需要包装在线玩家，
- * 应使用 GamePlayerManager.view()，而不是依赖 join() 的无 ownership 语义。
+ * observer/daemon 不拥有 membership：join()/joinAll() 返回 observer-game，has()/getAll()/size
+ * 始终为空；需要包装在线玩家时使用 GamePlayerManager.view()。
  */
 export class GameParticipation {
     private disposed = false;
@@ -68,7 +67,9 @@ export class GameParticipation {
 
     /** @internal Stage wrappers in the same transaction as the registry entries. */
     _acquire(ids: readonly string[], prepare: PrepareAdmission): ParticipationBatchDecision {
-        if (!this.tracked) return { allowed: false, playerId: ids[0] ?? "", reason: "game-disposed" };
+        if (this.disposed || !this.ownsMemberships) {
+            return { allowed: false, playerId: ids[0] ?? "", reason: this.disposed ? "game-disposed" : "observer-game" };
+        }
         return this.manager._acquire(ids, this.gameKey, sessions => {
             const install = prepare(sessions);
             if (this.disposed) throw new Error("Game disposed during admission");
@@ -78,7 +79,7 @@ export class GameParticipation {
 
     join(playerId: string): ParticipationDecision {
         if (this.disposed) return { allowed: false, reason: "game-disposed" };
-        if (!this.tracked) return { allowed: true };
+        if (!this.ownsMemberships) return { allowed: false, reason: "observer-game" };
         const result = this.joinAll([playerId]);
         return result.allowed ? result : { allowed: false, ...(result.reason && { reason: result.reason }) };
     }
@@ -86,7 +87,7 @@ export class GameParticipation {
     /**原子加入多个玩家：任意一个被拒绝时，不写入任何新 membership。*/
     joinAll(playerIds: readonly string[]): ParticipationBatchDecision {
         if (this.disposed) return { allowed: false, playerId: playerIds[0] ?? "", reason: "game-disposed" };
-        if (!this.tracked) return { allowed: true };
+        if (!this.ownsMemberships) return { allowed: false, playerId: playerIds[0] ?? "", reason: "observer-game" };
         return this._acquire(playerIds, () => () => {});
     }
 

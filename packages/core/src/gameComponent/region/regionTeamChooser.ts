@@ -79,7 +79,16 @@ export class RegionTeamChooser<
             return;
         }
 
-        // 区域选择器本身就是“加入游戏”的入口，因此只在真正 Enter 时显式 join。
+        // 区域选择器本身就是“加入游戏”的入口：正式游戏显式 join，
+        // 大厅/观察型游戏只创建带租约的 view，不占用参与资格。
+        if (this.state.playerManager.isObserver) {
+            if (!this.state.participation.canObserve(event.player.id)) {
+                if (event.player.isValid) event.player.sendMessage("暂时无法进入队伍");
+                return;
+            }
+            this.handlePlayerEnter(this.state.playerManager.view(event.player), data);
+            return;
+        }
         const joined = this.state.playerManager.join(event.player);
         if (!joined.allowed) {
             if (event.player.isValid) {

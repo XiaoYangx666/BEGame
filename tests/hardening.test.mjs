@@ -8,9 +8,12 @@ import {
     GameEngine,
     GamePlayer,
     GameState,
+    PlayerGroup,
     PlayerGroupSet,
     RegionEventType,
+    RegionTeamChooser,
     SAPIGameConfig,
+    SphereRegion,
 } from "../packages/core/dist/main.js";
 import {
     Duration,
@@ -73,6 +76,31 @@ class DaemonViewGame extends GameEngine {
     constructor(owner, key, config) { super(HardeningPlayer, owner, key, config); }
     buildContext(config) { return new PlayersContext(config); }
     onStart() {}
+    onStop() {}
+}
+
+class DaemonChooserContext extends GameContext {
+    constructor() {
+        super();
+        this.team = new PlayerGroup(HardeningPlayer);
+        this.region = new SphereRegion("minecraft:overworld", { x: 0, y: 0, z: 0 }, 5);
+        this.data = { region: this.region, team: this.team };
+    }
+}
+
+class DaemonChooserState extends GameState {
+    onEnter() {
+        this.addComponent(RegionTeamChooser, { config: [this.context.data] });
+    }
+    onExit() {}
+}
+
+class DaemonChooserGame extends GameEngine {
+    static gameType = "test-hardening-daemon-chooser";
+    get isDaemon() { return true; }
+    constructor(owner, key, config) { super(HardeningPlayer, owner, key, config); }
+    buildContext() { return new DaemonChooserContext(); }
+    onStart() { this.resetState(DaemonChooserState); }
     onStop() {}
 }
 
@@ -149,9 +177,43 @@ test("daemon view creates a wrapper without participation ownership", () => {
     expect(wrapper).toBeDefined();
     expect(wrapper.isActive).toBe(true);
     expect(daemon.playerManager.get(alice)).toBeUndefined();
+    expect(daemon.playerManager.join(alice)).toMatchObject({ allowed: false, reason: "observer-game" });
+    expect(daemon.playerManager.joinAll([alice])).toMatchObject({ allowed: false, playerId: alice.id, reason: "observer-game" });
+    expect(daemon.participation.join(alice.id)).toMatchObject({ allowed: false, reason: "observer-game" });
     expect(daemon.participation.size).toBe(0);
     expect(env.manager.participation.has(alice.id)).toBe(false);
     env.reset();
+});
+
+test("observer lobby team chooser registers views without claiming participation", () => {
+    const env = new BEGameTestEngine();
+    env.reset();
+    try {
+        const alice = env.connectPlayer("chooser-alice", "Alice");
+        const bob = env.connectPlayer("chooser-bob", "Bob");
+        const daemon = env.startGame(DaemonChooserGame, {});
+        const data = daemon.context.data;
+        const chooser = daemon.getState(DaemonChooserState).getComponent(RegionTeamChooser);
+        const enter = (player) => chooser.handleRegionEvent(
+            { player, type: RegionEventType.Enter, region: data.region }, data
+        );
+        enter(alice);
+        expect(daemon.context.team.getById(alice.id)).toBeDefined();
+        expect(daemon.context.team.getById(alice.id).isActive).toBe(true);
+        expect(daemon.participation.size).toBe(0);
+        expect(env.manager.participation.has(alice.id)).toBe(false);
+        // A player already owned by another game is not added to the lobby team.
+        env.manager.participation.join(bob.id, "other-game");
+        enter(bob);
+        expect(daemon.context.team.hasId(bob.id)).toBe(false);
+        env.manager.participation.leaveAll(bob.id);
+        // Once another game claims the observed player, the lobby view expires.
+        env.manager.participation.join(alice.id, "other-game");
+        expect(daemon.context.team.getById(alice.id).isActive).toBe(false);
+        env.manager.participation.leaveAll(alice.id);
+    } finally {
+        env.reset();
+    }
 });
 
 test("DisconnectTimeout can scope timeout release to a PlayerGroupSet", async () => {

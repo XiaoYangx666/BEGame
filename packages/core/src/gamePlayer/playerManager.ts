@@ -97,9 +97,7 @@ export class GamePlayerManager<T extends GamePlayer = GamePlayer> {
             return { allowed: false, playerId: ids[0] ?? "", reason: "game-disposed" };
         }
         if (this.participation.isObserver) {
-            const occupied = ids.find(id => !this.participation.canObserve(id));
-            if (occupied !== undefined) return { allowed: false, playerId: occupied, reason: "player-occupied" };
-            return { allowed: true, players: [...native.values()].map(p => this.view(p)) };
+            return { allowed: false, playerId: ids[0] ?? "", reason: "observer-game" };
         }
 
         const wrappers: T[] = [];

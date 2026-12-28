@@ -54,7 +54,6 @@ test("duplicate input must not leave a ghost member after managed cleanup", asyn
     expect(result.allowed).toBe(true);
     expect(a.participation.size).toBe(1);
     const team = a.groupBuilder.fromPlayers(input);
-    a.bindParticipantGroups(team);
     const before = team.size;
     manager.leavePlayerFromAll(player.id);
     await env.advanceTicks(1);
